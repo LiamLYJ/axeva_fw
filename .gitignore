@@ -1,0 +1,6 @@
+/target/
+/.tools/
+/tmp/
+*.key
+*.pem
+.DS_Store

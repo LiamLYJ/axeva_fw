@@ -1,0 +1,3 @@
+cargo-zigbuild==0.20.1
+ziglang==0.13.0
+pyelftools==0.32

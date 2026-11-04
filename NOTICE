@@ -1,0 +1,6 @@
+Rescuer firmware follows the daemon / RobotIo separation of Pollen Robotics Microduck
+(upstream baseline b2b0d213a402caeac492dd662ea891faa17f67c0, Apache-2.0).
+The retained joint order, STAND2 reference and simulated joint limits come from the
+local rescuer project's Apache-2.0 MJCF and constants, originally adapted from
+Pollen Robotics microduck_rl (cb70b792312d559a4da09064d92009079671815f).
+No STL meshes, BAM implementation or trained weights are included.
