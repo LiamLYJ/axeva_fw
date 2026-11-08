@@ -54,6 +54,33 @@ Zig 和 cargo-zigbuild 放在项目 `.tools/ax-build/`，临时文件及缓存�
 速度、电流未测量时输出 null。`--hz` 默认 50，范围 1–1000；`--ticks` 省略时持续运行。
 这是普通 Linux 软实时采样，stdout 变慢也可能影响周期，尚不保证实时运动控制时序。
 
+### systemd 服务
+
+`robotd/systemd/robotd.service` 把 robotd 注册为系统服务，ExecStart 固定 `--fake`；
+实物驱动接入后需同步更新这一行。服务只启动采样循环，不带任何扭矩/位置命令，
+启动进程不会让关节动作。
+
+Mac 上一键构建并推送（板上以 root 走 SSH）：
+
+```sh
+scripts/deploy-ax.sh root@<板子IP>
+```
+
+或手动分步：`scripts/build-ax.sh` 后把产物
+`target/aarch64-unknown-linux-gnu/release/robotd` 和
+`robotd/systemd/robotd.service` 传到板上，再以 root 执行
+`scripts/install-service.sh <binary> <unit>`。安装脚本会写入
+`/usr/local/bin/robotd` 和 `/etc/systemd/system/robotd.service`，并
+`systemctl enable --now robotd.service`（开机自启）。日常管理：
+
+```sh
+systemctl status robotd        # 状态
+systemctl restart robotd       # 重新安装二进制后重启
+journalctl -u robotd -f        # 采样 JSON 日志（每条记录都会 flush）
+```
+
+服务以 root 运行（实物驱动要访问串口/i2c/spi 设备节点），确定具体设备后再收紧到专用用户。
+
 ## 开发验证
 
 ```sh
@@ -89,3 +116,14 @@ Rust 单元测试在开发机上验证数学/接口，不连接硬件；交付�
 
 这次有限时长的 FakeIo 测试证明了编译链、ABI 和程序启动/采样路径；它不代表硬件驱动、
 物理运动闭环或长期实时性验证。未安装自启动服务。
+
+## 2026-11-08 robotd systemd 服务
+
+- 新增 `robotd/systemd/robotd.service`：ExecStart 固定 `--fake`，只启动采样循环，
+  不包含扭矩/位置命令；`Restart=on-failure`，root 运行，日志进 journald。
+- 新增 `scripts/install-service.sh`：板上 root 安装二进制与 unit 并
+  `systemctl enable --now robotd.service`。
+- 新增 `scripts/deploy-ax.sh <host>`：Mac 上构建、scp 并在板上执行安装。
+- 板上实测（ax650，Ubuntu 22.04.5，systemd 249.11）：scp 后执行 install-service.sh，
+  服务 active/running，journal 每 50 tick 输出一条采样 JSON；`systemctl stop/start`
+  循环正常，开机自启 enabled。板上遗留 /tmp 文件已清理。

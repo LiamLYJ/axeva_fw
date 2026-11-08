@@ -18,6 +18,7 @@ scripts/build-ax.sh
 
 产物：`target/aarch64-unknown-linux-gnu/release/robotd`。
 板上验证：`./robotd --fake --ticks 100 --print-every 50`。
+板上服务化安装：`scripts/deploy-ax.sh root@<板子IP>`，之后用 `systemctl` 管理（见 docs/bringup.md）。
 
 当前实物驱动尚未接入：没有预设 HD-1910 串口协议、舵机 ID、编码器换算或 AX IMU 型号。
 FakeIo 用于构建和接口验证，不模拟 BAM 电机动力学。进程启动和采样均不会下发扭矩或位置命令。

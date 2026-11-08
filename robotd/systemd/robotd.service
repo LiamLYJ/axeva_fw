@@ -1,0 +1,40 @@
+# robotd — IMU/servo sampling daemon for the AX board.
+#
+# Installed to /etc/systemd/system/robotd.service by scripts/install-service.sh.
+# Target: Ubuntu 22.04 aarch64 (systemd 249); nothing here needs anything newer.
+#
+# Starting this unit must never move a joint (AGENTS.md): it runs the sampling
+# loop only, and must not be given any flag that commands torque or position.
+# `--fake` is the only backend that exists until the HD-1910/IMU drivers land;
+# when they do, this line changes to the physical backend's args, not to
+# anything that writes to the servos.
+
+[Unit]
+Description=Rescuer IMU and servo sampling daemon
+After=local-fs.target
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/robotd --fake
+
+# Root for now: the HD-1910 UART and the IMU i2c/spi character devices will
+# need dialout/i2c/spi access. Tighten to a dedicated user plus device ACLs
+# once the physical drivers name the devices they actually touch — a narrower
+# user written today would be a guess.
+User=root
+
+# A crashed sampler restarts; a finite run (`--ticks`) exiting cleanly does
+# not, so bench runs started by hand stay stopped. RestartSec is short but
+# not zero, so a robotd that cannot start does not spin.
+Restart=on-failure
+RestartSec=2s
+
+NoNewPrivileges=yes
+
+# JSON records on stdout; robotd flushes after every record, so journald sees
+# lines promptly (journalctl -u robotd -f).
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
