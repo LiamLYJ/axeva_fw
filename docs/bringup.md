@@ -99,7 +99,7 @@ Rust 单元测试在开发机上验证数学/接口，不连接硬件；交付�
 2. IMU：确认型号、I²C/SPI 接口和安装方向，再实现 `Imu`。机体坐标为 x 前、y 左、z 上；
    角速度 rad/s、加速度 m/s²、姿态按 body→world 的 wxyz 表示，无融合时姿态为 None。
 
-当前没有物理 IMU 驱动、HD-1910 串口驱动、姿态融合、策略或步态。框架与 FakeIo 可先编译验收。
+当前没有物理 IMU 驱动、接入 `RobotIo` 的 HD-1910 `ServoBus` 后端、姿态融合、策略或步态。独立的 `servo-probe` 已在 Mac 经扩展板完成单电机串口探测与小幅动作，详见 [PC 舵机调试记录](servo-pc-bringup.md)。
 
 ## 2026-11-02 验证记录
 

@@ -10,6 +10,7 @@ AX Ubuntu 上的最小 Rust 固件工程，目前只保留 IMU 和 HD-1910 舵�
 - `robotd/`：默认 50 Hz 的采样循环，输出带时间戳的 JSON。
 - `scripts/`：Mac 交叉编译环境安装、AX 构建和 ELF 检查。
 - `docs/bringup.md`：构建、板上运行和当前能力边界。
+- `docs/servo-pc-bringup.md`：Mac 经 XGO-Duck 扩展板对单只舵机的探测与小幅动作记录。
 
 ```sh
 scripts/setup-mac.sh
@@ -20,7 +21,8 @@ scripts/build-ax.sh
 板上验证：`./robotd --fake --ticks 100 --print-every 50`。
 板上服务化安装：`scripts/deploy-ax.sh root@<板子IP>`，之后用 `systemctl` 管理（见 docs/bringup.md）。
 
-当前实物驱动尚未接入：没有预设 HD-1910 串口协议、舵机 ID、编码器换算或 AX IMU 型号。
+当前 `servo-probe` 默认只读；显式指定 `--nudge-steps` 时，可对单只舵机执行有前置检查的小幅动作，已在 Mac 经扩展板实测。
+它还不是 `ServoBus` 实物后端；零位换算、机构限位标定及 AX IMU 驱动尚未接入。
 FakeIo 用于构建和接口验证，不模拟 BAM 电机动力学。进程启动和采样均不会下发扭矩或位置命令。
 
 关节顺序与姿态依据相邻的 `rescuer` 仿真项目；详见 [模型来源](docs/model-source.json)。
