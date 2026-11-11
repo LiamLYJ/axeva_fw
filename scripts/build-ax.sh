@@ -14,4 +14,6 @@ export ZIG_GLOBAL_CACHE_DIR="$root/tmp/zig-global"
 export ZIG_LOCAL_CACHE_DIR="$root/tmp/zig-local"
 # The verified AX board runs Ubuntu 22.04 ARM64 with glibc 2.35.
 cargo zigbuild --release --locked --workspace --bins --target aarch64-unknown-linux-gnu.2.35 "$@"
-python scripts/verify-ax.py target/aarch64-unknown-linux-gnu/release/robotd
+for binary in robotd servo-probe imu-probe; do
+    python scripts/verify-ax.py "target/aarch64-unknown-linux-gnu/release/$binary"
+done

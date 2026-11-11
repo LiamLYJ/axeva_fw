@@ -4,3 +4,9 @@ The retained joint order, STAND2 reference and simulated joint limits come from 
 local rescuer project's Apache-2.0 MJCF and constants, originally adapted from
 Pollen Robotics microduck_rl (cb70b792312d559a4da09064d92009079671815f).
 No STL meshes, BAM implementation or trained weights are included.
+
+The independent Linux kernel module source in drivers/ax650n/ch341/ch341.c is
+unmodified Linux 5.15.73 code licensed GPL-2.0; its upstream copyright notice and
+license are preserved in that directory. It is not part of the Apache-2.0 Rust
+library. drivers/ax650n/sources.json identifies externally fetched Realtek Wi-Fi,
+Bluetooth source and firmware; those retain their original third-party terms.

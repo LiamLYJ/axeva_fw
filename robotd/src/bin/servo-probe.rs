@@ -440,6 +440,21 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
     let path = args
         .port
         .ok_or("--port is required unless --dry-run is set")?;
+    #[cfg(target_os = "linux")]
+    if let Some(index) = path
+        .strip_prefix("/dev/ttyS")
+        .and_then(|s| s.parse::<u16>().ok())
+    {
+        if let Ok(state) = std::fs::read_to_string("/proc/tty/driver/serial") {
+            let prefix = format!("{index}:");
+            if state
+                .lines()
+                .any(|line| line.starts_with(&prefix) && line.contains("uart:unknown"))
+            {
+                return Err(format!("{path} has no registered UART controller; check the live device-tree status and pinmux before probing").into());
+            }
+        }
+    }
     let mut port = serialport::new(&path, args.baud)
         .data_bits(DataBits::Eight)
         .parity(Parity::None)

@@ -228,6 +228,7 @@ name = "robotd"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "libc",
  "rescuer-core",
  "serde_json",
  "serialport",

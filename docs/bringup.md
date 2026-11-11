@@ -1,5 +1,8 @@
 # AX IMU + HD-1910 bring-up
 
+板端 USB 串口、Wi-Fi 和蓝牙的独立安装流程见 [AX650N 驱动安装指南](ax650n-linux-drivers.md)。
+该指南包含源码、内核匹配、安装与验证命令；本文聚焦 Rust 构建与运行。
+
 ## 当前工程
 
 工作区只有 `rescuer-core` 和 `robotd` 两个 crate。`robotd` 的循环通过 `RobotIo` 读取数据；
@@ -60,10 +63,10 @@ Zig 和 cargo-zigbuild 放在项目 `.tools/ax-build/`，临时文件及缓存�
 实物驱动接入后需同步更新这一行。服务只启动采样循环，不带任何扭矩/位置命令，
 启动进程不会让关节动作。
 
-Mac 上一键构建并推送（板上以 root 走 SSH）：
+Mac 上一键构建并推送（板上以 root 走 SSH；将 `BOARD_IP` 替换为实际地址）：
 
 ```sh
-scripts/deploy-ax.sh root@<板子IP>
+scripts/deploy-ax.sh root@BOARD_IP
 ```
 
 或手动分步：`scripts/build-ax.sh` 后把产物
@@ -99,7 +102,8 @@ Rust 单元测试在开发机上验证数学/接口，不连接硬件；交付�
 2. IMU：确认型号、I²C/SPI 接口和安装方向，再实现 `Imu`。机体坐标为 x 前、y 左、z 上；
    角速度 rad/s、加速度 m/s²、姿态按 body→world 的 wxyz 表示，无融合时姿态为 None。
 
-当前没有物理 IMU 驱动、接入 `RobotIo` 的 HD-1910 `ServoBus` 后端、姿态融合、策略或步态。独立的 `servo-probe` 已在 Mac 经扩展板完成单电机串口探测与小幅动作，详见 [PC 舵机调试记录](servo-pc-bringup.md)。
+更新：独立 `imu-probe` 已在 AX650N 通过 I2C0 读取 QMI8658A，见 [AX650N 实机记录](ax650n-hardware.md)。
+当前仍没有接入 `RobotIo` 的实物 IMU/HD-1910 `ServoBus` 后端、姿态融合、策略或步态。独立的 `servo-probe` 已在 Mac 经扩展板完成单电机串口探测与小幅动作，详见 [PC 舵机调试记录](servo-pc-bringup.md)。
 
 ## 2026-11-02 验证记录
 
@@ -123,7 +127,7 @@ Rust 单元测试在开发机上验证数学/接口，不连接硬件；交付�
   不包含扭矩/位置命令；`Restart=on-failure`，root 运行，日志进 journald。
 - 新增 `scripts/install-service.sh`：板上 root 安装二进制与 unit 并
   `systemctl enable --now robotd.service`。
-- 新增 `scripts/deploy-ax.sh <host>`：Mac 上构建、scp 并在板上执行安装。
+- 新增 `scripts/deploy-ax.sh HOST`：Mac 上构建、scp 并在板上执行安装。
 - 板上实测（ax650，Ubuntu 22.04.5，systemd 249.11）：scp 后执行 install-service.sh，
   服务 active/running，journal 每 50 tick 输出一条采样 JSON；`systemctl stop/start`
   循环正常，开机自启 enabled。板上遗留 /tmp 文件已清理。

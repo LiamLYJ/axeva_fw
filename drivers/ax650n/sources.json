@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "kernel_release": "5.15.73",
+  "vermagic": "5.15.73 SMP preempt mod_unload aarch64",
+  "ch341": {
+    "source": "ch341/ch341.c",
+    "sha256": "f66d070eab6235b8a5c7a06a283d2feecb8fa3d81bc1323c847c2d2cbf7bd410",
+    "kernel_source_commit": "17ea399b0154abe05f42b32a6a5caa9d6fc7cac7",
+    "original_path": "linux-5.15.73/drivers/usb/serial/ch341.c",
+    "license": "GPL-2.0"
+  },
+  "realtek": {
+    "filename": "UGREEN_CM845-75109_V1.1.zip",
+    "url": "https://download.lulian.cn/2025-drive/UGREEN_CM845-75109_V1.1.zip",
+    "source_page": "https://www.lulian.cn/download/213.html",
+    "sha256": "a5bbe1b14efecde42306c92cdc637b76de9df0e30b057f5b5dc6f445c0dff53b",
+    "bytes": 20454478,
+    "wifi_version": "v1.19.10-95-gd09729e85.20241205",
+    "bt_version": "3.1.e237f31.20230921-183412",
+    "firmware": {
+      "rtl8851bu_fw": "e6852868b550f5a3beb6a698bff45515c68dd2b8b11cec75f34fc64b86a9ff5e",
+      "rtl8851bu_config": "2f9968b88d3f434fd67ffa00387fb7eaf0f04e2f9d04e6c5e22f39d359a53c4a"
+    }
+  }
+}

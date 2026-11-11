@@ -1,0 +1,10 @@
+// Include AFTER the base DTS in the BSP matching the running firmware.
+// Derived from the live AX650N Linux 5.15.73 device tree on 2026-11-10.
+// UART electrical levels remain 1.8 V; provide external UART level translation.
+// Compiled and semantically verified against the original boot DTB; see docs/ax650n-hardware.md.
+&{/soc/ax_uart@2017000} {
+    status = "okay";
+    pinctrl-names = "default";
+    pinctrl-0 = <&{/soc/pinctrl@4250200/uart1_txd}
+                 &{/soc/pinctrl@4250200/uart1_rxd}>;
+};

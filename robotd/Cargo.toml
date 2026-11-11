@@ -10,3 +10,6 @@ rescuer-core = { path = "../rescuer-core" }
 clap.workspace = true
 serde_json.workspace = true
 serialport = { version = "=4.9.0", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "=0.2.191"
