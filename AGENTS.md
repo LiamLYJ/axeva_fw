@@ -1,11 +1,11 @@
-# Working in rescuer_fw
+# Working in axeva_fw
 
 This workspace contains IMU and servo abstractions, deterministic fake devices,
 a fake sampling executable, and standalone QMI8658A/HD-1910 probes. Read README.md and docs/bringup.md before changing it.
 
 - Build AX binaries with scripts/build-ax.sh; temporary files belong in this repository's tmp/.
 - Run cargo test --workspace --locked for core changes and cargo fmt --all --check.
-- Keep the 14-joint ordering aligned with the sibling rescuer project's MJCF actuator list.
+- Keep the 14-joint ordering aligned with the sibling axeva project's MJCF actuator list.
 - Physical joint calibration and the IMU mounting rotation are not yet configured.
   Consult docs/ax650n-hardware.md and docs/servo-pc-bringup.md for verified hardware facts.
   Do not infer servo registers from XL330 defaults or the BAM model's sts3215 identifier.

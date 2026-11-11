@@ -1,9 +1,9 @@
-use clap::Parser;
-use rescuer_core::{
+use axeva_core::{
     fake::fake_io,
     io::RobotIo,
     model::{JOINT_NAMES, SERVO_MODEL},
 };
+use clap::Parser;
 use std::{
     error::Error,
     io::{self, Write},
@@ -13,7 +13,7 @@ use std::{
 };
 
 #[derive(Parser, Debug)]
-#[command(version, about = "Rescuer IMU and servo sampling bring-up")]
+#[command(version, about = "Axeva IMU and servo sampling bring-up")]
 struct Args {
     /// Explicit fake backend. Physical HD-1910 and AX IMU drivers are not connected yet.
     #[arg(long, required = true)]

@@ -5,11 +5,11 @@
 
 ## 当前工程
 
-工作区只有 `rescuer-core` 和 `robotd` 两个 crate。`robotd` 的循环通过 `RobotIo` 读取数据；
+工作区只有 `axeva-core` 和 `robotd` 两个 crate。`robotd` 的循环通过 `RobotIo` 读取数据；
 `Devices<I, S>` 将独立的 `Imu` 与 `ServoBus` 实现组合起来，不要求它们共享串口。
 采样不会发位置或扭矩命令。库的写接口先检查非有限值和关节范围，再交给舵机后端。
 
-关节模型取自相邻的 `rescuer`：14 个 HD-1910，不含嘴部关节。
+关节模型取自相邻的 `axeva`：14 个 HD-1910，不含嘴部关节。
 顺序是 MJCF 中的 actuator 顺序；将来接策略时还要核对训练框架导出的张量顺序。
 `HOME_POSITION` 和限位都是仿真基线，尚未完成实物零位、方向、行程校准。
 `1910_m6.json` 是 BAM 动力学参数，不是串口寄存器表；其中 `sts3215` 不能作为驱动选择依据。
@@ -93,7 +93,7 @@ python3 scripts/check-model.py
 ```
 
 Rust 单元测试在开发机上验证数学/接口，不连接硬件；交付程序仍由 AX 交叉构建脚本产生。
-`check-model.py` 直接对照相邻 rescuer 的 XML/Python 常量，不加载 MuJoCo 或训练依赖。
+`check-model.py` 直接对照相邻 axeva 的 XML/Python 常量，不加载 MuJoCo 或训练依赖。
 
 ## 接下来只接两类硬件
 
@@ -111,9 +111,9 @@ Rust 单元测试在开发机上验证数学/接口，不连接硬件；交付�
 - `scripts/build-ax.sh --offline`：release 交叉编译成功，ELF 为 AArch64，依赖
   `libpthread.so.0` 和 `libc.so.6`，实际最高 glibc 符号版本 2.34（目标上限 2.35）。
 - `cargo test --workspace --locked --offline`：8 个测试通过。
-- `python3 scripts/check-model.py`：14 个关节名称/顺序、姿态、限位与 rescuer 源文件一致。
+- `python3 scripts/check-model.py`：14 个关节名称/顺序、姿态、限位与 axeva 源文件一致。
 - ARM64 二进制 SHA-256：`0bc17d69d80a43234979ca6dd1556be2427829ba0f8f21eb3495ca1d376dc25a`。
-- 板上临时验证目录：`/root/rescuer_fw/tmp/mac-build.zbwCzo/`，包含 `robotd` 与 `smoke.jsonl`。
+- 板上临时验证目录：`/root/axeva_fw/tmp/mac-build.zbwCzo/`，包含 `robotd` 与 `smoke.jsonl`。
   上传前后 SHA-256 一致，动态库全部解析成功。
 - 板上 `--fake --ticks 100 --print-every 50`：成功，最后一条记录为 tick 100、
   elapsed_us 1986942、overruns 0，14 关节与 IMU 字段均符合预期。

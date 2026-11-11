@@ -58,7 +58,7 @@ checks those records, backs up existing files, copies the modules/firmware, runs
 `depmod`, loads only the requested modules, and preserves network/radio policy.
 
 To package a board deployment, copy `scripts/ax-drivers.py` and this whole directory
-into the same relative layout beneath `/root/rescuer_fw/`, plus the pinned ZIP under
+into the same relative layout beneath `/root/axeva_fw/`, plus the pinned ZIP under
 its `tmp/`. Run preparation on AX there. Keep `ch341/LICENSE` with the source.
 
 Offline tool regression tests:

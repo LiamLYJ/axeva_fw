@@ -1,5 +1,10 @@
 # AX650N Ubuntu 驱动安装指南：USB 串口、Wi-Fi 与蓝牙
 
+命名说明：本文工程名和示例路径已统一为 Axeva。历史日志及既有板端目录仍以各自
+原始 manifest 为准；本地仓库改名不会自动迁移板端文件。
+改名前 Mac 侧的 `tmp/` 原始证据现位于仓库外的
+`../axeva_fw_archive/pre-rename-20261111/tmp/`，历史记录中的目录以该归档根目录查找。
+
 整理日期：2026-11-11。适用于本次实际调通的 AX650N Demo + Ubuntu 22.04.5 +
 Linux 5.15.73（aarch64）。本文将已执行的操作整理成安装、验证和排障流程；
 完整测试过程保留在 [AX650N 实机记录](ax650n-hardware.md)。
@@ -76,7 +81,7 @@ BlueZ / bluetoothctl → Linux Bluetooth core → rtk_btusb.ko → AX900 Bluetoo
 
 这里的 `.ko` 是 Linux 内核模块；HD-1910 的报文构造、校验、寄存器操作仍在 Rust
 用户态实现。固件文件是蓝牙控制器启动时加载的数据，不是 Rust 库。
-`rescuer-core` / `robotd` 没有因此链接 AX 专用 C 库，也没有新增 Wi-Fi/蓝牙业务服务。
+`axeva-core` / `robotd` 没有因此链接 AX 专用 C 库，也没有新增 Wi-Fi/蓝牙业务服务。
 
 构建方式也分开：Rust 程序继续在 Mac 交叉编译；这次三个 `.ko` 都在 AX 上，
 使用与运行内核匹配的 headers 原生编译。CH341 原始来源是 SDK 内的标准 Linux 源文件，本次已连同许可纳入 `drivers/ax650n/ch341/`；
@@ -178,7 +183,7 @@ Mac 执行；`AX_SSH` 是本次地址，DHCP 变化后需替换为板子的实�
 
 ```bash
 set -eu
-cd /Users/lyj/Desktop/nn/rescuer_fw
+cd /Users/lyj/Desktop/nn/axeva_fw
 AX_SSH=root@10.126.20.146
 stage="$PWD/tmp/ax-linux-drivers"
 mkdir -p "$stage/ch341"
@@ -200,9 +205,9 @@ shasum -a 256 -c <<'SHA'
 f66d070eab6235b8a5c7a06a283d2feecb8fa3d81bc1323c847c2d2cbf7bd410  ch341/ch341.c
 a5bbe1b14efecde42306c92cdc637b76de9df0e30b057f5b5dc6f445c0dff53b  UGREEN_CM845-75109_V1.1.zip
 SHA
-ssh "$AX_SSH" 'mkdir -p /root/rescuer_fw/tmp/ax-linux-drivers'
+ssh "$AX_SSH" 'mkdir -p /root/axeva_fw/tmp/ax-linux-drivers'
 scp -r ch341 UGREEN_CM845-75109_V1.1.zip \
-  "$AX_SSH:/root/rescuer_fw/tmp/ax-linux-drivers/"
+  "$AX_SSH:/root/axeva_fw/tmp/ax-linux-drivers/"
 ```
 
 校验失败应停下核对来源/版本，不要直接替换预期散列。该流程没有在 SDK 中切分支或写文件。
@@ -212,7 +217,7 @@ scp -r ch341 UGREEN_CM845-75109_V1.1.zip \
 
 ```bash
 set -eu
-driver_root=/root/rescuer_fw/tmp/ax-linux-drivers
+driver_root=/root/axeva_fw/tmp/ax-linux-drivers
 mkdir -p "$driver_root/src" "$driver_root/build-tmp"
 export TMPDIR="$driver_root/build-tmp"
 cd "$driver_root"
@@ -289,7 +294,7 @@ udevadm info --query=property --name=/dev/ttyUSB0
 复用当前已部署的 Rust probe，先做只读检查：
 
 ```bash
-probe_dir=/root/rescuer_fw/tmp/ax650n-20261110
+probe_dir=/root/axeva_fw/tmp/ax650n-20261110
 "$probe_dir/servo-probe" --port /dev/ttyUSB0 --baud 1000000 --id 30 --read-position
 "$probe_dir/servo-probe" --port /dev/ttyUSB0 --baud 1000000 --scan
 ```
@@ -542,7 +547,7 @@ BSS 数量不是去重 SSID 数；蓝牙地址可能包含随机/私有地址，
 | `rtl8851bu_fw` | 同包 USB 蓝牙固件 | `e6852868b550f5a3beb6a698bff45515c68dd2b8b11cec75f34fc64b86a9ff5e` |
 | `rtl8851bu_config` | 同包 USB 蓝牙配置 | `2f9968b88d3f434fd67ffa00387fb7eaf0f04e2f9d04e6c5e22f39d359a53c4a` |
 
-原始证据在 Mac 项目 `tmp/`，相应记录也保存在 AX `/root/rescuer_fw/tmp/`：
+原始证据在 Mac 项目 `tmp/`，相应记录也保存在 AX `/root/axeva_fw/tmp/`：
 
 | 目录 | 主要内容 |
 | --- | --- |

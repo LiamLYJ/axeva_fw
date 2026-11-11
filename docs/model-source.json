@@ -1,13 +1,14 @@
 {
-  "reference_project": "../rescuer",
-  "reference_commit": "00d682173b5dcdb87046a29d149b5d9a20af8bac",
-  "model_file": "src/mjlab_rescuer/robot/rescuer/robot.xml",
-  "model_sha256": "f57f45a0f66c92f3eee85bcec78a7f3ca772217b1f4f4ca879ce7ef25d8205ad",
-  "home_file": "src/mjlab_rescuer/robot/rescuer_constants.py",
-  "home_sha256": "00daa2a4074c217dabd05ed1b2c5efbe832deb82b4732ab0d4b5bf72314e2670",
+  "reference_project": "../axeva",
+  "reference_commit": "ac91d2e3bc362bd3554c370444e5f72645d52036",
+  "model_file": "src/mjlab_axeva/robot/axeva/robot.xml",
+  "model_sha256": "75e52612cea4698f08a3931006a8785f26a5c9fd78a0b63923c8f3fddd2d81dc",
+  "home_file": "src/mjlab_axeva/robot/axeva_constants.py",
+  "home_sha256": "e963f2699eb532b1b1d7f46cb11710296f4c4aebc44c38f4ce926f6b30449fc9",
   "joint_order": "MJCF actuator element order; policy tensor ordering must be verified separately before inference integration",
   "servo": "HD-1910",
   "limits_status": "simulation baseline, not physical calibration",
   "hardware_servo_ids": null,
-  "physical_imu": null
+  "physical_imu": null,
+  "reference_transform": "Project/package identifiers renamed to axeva/Axeva/AXEVA; file content otherwise matches reference_commit."
 }

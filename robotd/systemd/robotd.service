@@ -10,7 +10,7 @@
 # anything that writes to the servos.
 
 [Unit]
-Description=Rescuer IMU and servo sampling daemon
+Description=Axeva IMU and servo sampling daemon
 After=local-fs.target
 
 [Service]

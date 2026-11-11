@@ -53,6 +53,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "axeva-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "bitflags"
 version = "1.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -217,19 +224,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "rescuer-core"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "robotd"
 version = "0.1.0"
 dependencies = [
+ "axeva-core",
  "clap",
  "libc",
- "rescuer-core",
  "serde_json",
  "serialport",
 ]

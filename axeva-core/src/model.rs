@@ -1,5 +1,5 @@
-//! Rescuer's simulation joint contract, not measured hardware calibration.
-//! Source: sibling rescuer project, robot.xml actuator order and HOME_JOINT_POS.
+//! Axeva's simulation joint contract, not measured hardware calibration.
+//! Source: sibling axeva project, robot.xml actuator order and HOME_JOINT_POS.
 pub const NUM_JOINTS: usize = 14;
 pub const SERVO_MODEL: &str = "HD-1910";
 pub const JOINT_NAMES: [&str; NUM_JOINTS] = [

@@ -1,5 +1,11 @@
 # AX650N UART1 + I2C0 bring-up
 
+Naming note: project names and example paths in this document use the current Axeva naming.
+Archived logs and pre-existing AX deployment directories retain the names recorded in their
+original manifests; the local repository rename did not migrate board-side files.
+Pre-rename Mac evidence formerly under `tmp/` is now archived outside this checkout at
+`../axeva_fw_archive/pre-rename-20261111/tmp/`; paths in the historical sections are archive-relative.
+
 For the consolidated installation and troubleshooting procedure, see the
 [AX650N USB serial / Wi-Fi / Bluetooth driver guide](ax650n-linux-drivers.md).
 This file retains the chronological hardware evidence and test limits.
@@ -49,7 +55,7 @@ and never force access to a kernel-owned address.
 
 ## Rust implementation and Mac cross-build
 
-- `rescuer-core/src/qmi8658.rs`: generic register transport trait, identity check, volatile
+- `axeva-core/src/qmi8658.rs`: generic register transport trait, identity check, volatile
   configuration with readback, signed little-endian decoding, SI units and fresh sample checks.
 - `robotd/src/linux_i2c.rs`: `#[cfg(target_os = "linux")]` transport using standard `i2c-dev`
   and `I2C_RDWR` repeated-start transactions. Uses the already locked libc dependency;
@@ -62,7 +68,7 @@ and never force access to a kernel-owned address.
   at the protocol level. Linux now rejects unregistered ttyS controllers before opening them.
 
 ```sh
-cd /Users/lyj/Desktop/nn/rescuer_fw
+cd /Users/lyj/Desktop/nn/axeva_fw
 cargo test --workspace --locked --offline
 cargo fmt --all --check
 scripts/build-ax.sh --offline
@@ -76,10 +82,10 @@ The existing `deploy-ax.sh` is the separate systemd installer for the fake robot
 
 ## Run the IMU on AX
 
-This session's verified deployment is `/root/rescuer_fw/tmp/ax650n-20261110/`.
+This session's verified deployment is `/root/axeva_fw/tmp/ax650n-20261110/`.
 
 ```sh
-cd /root/rescuer_fw/tmp/ax650n-20261110
+cd /root/axeva_fw/tmp/ax650n-20261110
 ./imu-probe                              # identity only; no configuration writes
 ./imu-probe --bus /dev/i2c-0 --address 0x6a --samples 1500 --hz 50 > imu.jsonl
 ```
@@ -137,7 +143,7 @@ AX UART1 and has not sent torque, position or ID writes.
 - 20 Rust tests passed on Mac; formatting check passed.
 - Cross-built `robotd`, `servo-probe`, `imu-probe`, highest GLIBC requirement 2.34.
 - Uploaded executable hashes match the Mac artifacts. `deploy-probes.sh` was also exercised end to end;
-  its second staging directory is `/root/rescuer_fw/tmp/deploy-probes.004tTZ/`, with SHA256SUMS verified.
+  its second staging directory is `/root/axeva_fw/tmp/deploy-probes.004tTZ/`, with SHA256SUMS verified.
 - Rust identity probe: QMI8658A 0x6a, WHO_AM_I 0x05, revision 0x7c.
 - Rust acquisition: 1,500 fresh samples, 30.091 s, 49.817 Hz, 5 period overruns,
   no I2C error; sample interval min/median/max 9.962/20.000/30.036 ms.
@@ -232,7 +238,7 @@ Evidence: `tmp/ax650n-uart1/serial-recovery.log`, `partition-install.json`,
 `servo-ax-scan.json`. These are local retained bench artifacts, excluded from Git.
 
 Backups, candidate and reports are on Mac in `tmp/ax650n-uart1/` and on the board at
-`/root/rescuer_fw/tmp/uart1-20261110/`. Offline reproducible output is in
+`/root/axeva_fw/tmp/uart1-20261110/`. Offline reproducible output is in
 `tmp/ax650n-uart1-prepared/`. If rollback is needed, the original full partition backup
 must be restored through a working board shell or the board's recovery procedure.
 UART signal wires were still directly connected at 1.8/3.3 V during the user-authorized
@@ -265,7 +271,7 @@ until TX0/TXEN voltages or signal waveforms are measured.
 
 Raw results and `summary.json` are retained locally under
 `tmp/ax650n-20261111/uart-rewire-20261111-004510/` and on the board under
-`/root/rescuer_fw/tmp/uart-rewire-20261111-004510/` (summary generated on Mac only).
+`/root/axeva_fw/tmp/uart-rewire-20261111-004510/` (summary generated on Mac only).
 
 
 ## Mac/WCH control test after rewiring (2026-11-11)
@@ -312,7 +318,7 @@ mapping; Q2/TXEN can be measured to test the direction-switching hypothesis.
 
 Raw commands, results, before/after counters, termios and summary are retained on Mac in
 `tmp/ax650n-20261111/ax-uart-direct-retest-20261111-093651/` and on AX in
-`/root/rescuer_fw/tmp/ax-uart-direct-retest-20261111-093651/`.
+`/root/axeva_fw/tmp/ax-uart-direct-retest-20261111-093651/`.
 
 
 ## External UART1 TX verified through WCH to Mac (2026-11-11)
@@ -348,7 +354,7 @@ TX or its pinmux is disabled. No servo command was sent in this isolated bench t
 
 Temporary receiver/sender source, payload, raw capture, frame checks and summary are in
 `tmp/ax-uart-to-mac-20261111/`; the AX payload/sender are under
-`/root/rescuer_fw/tmp/ax-uart-to-mac-20261111/`. No production Rust source was changed.
+`/root/axeva_fw/tmp/ax-uart-to-mac-20261111/`. No production Rust source was changed.
 
 
 ## AX USB/WCH servo communication verified (2026-11-11)
@@ -377,9 +383,9 @@ standalone module was built on AX, separately from the existing Mac-cross-built
 Rust program:
 
 ```sh
-# In /root/rescuer_fw/tmp/ax-ch341-20261111; Makefile contains: obj-m += ch341.o
+# In /root/axeva_fw/tmp/ax-ch341-20261111; Makefile contains: obj-m += ch341.o
 make -C /lib/modules/5.15.73/build \
-  M=/root/rescuer_fw/tmp/ax-ch341-20261111 \
+  M=/root/axeva_fw/tmp/ax-ch341-20261111 \
   ARCH=arm64 CROSS_COMPILE= CC=gcc HOSTCC=gcc modules
 ```
 
@@ -420,7 +426,7 @@ responses. No speculative driver patch was required.
 The tested command on AX is:
 
 ```sh
-/root/rescuer_fw/tmp/ax650n-20261110/servo-probe \
+/root/axeva_fw/tmp/ax650n-20261110/servo-probe \
   --port /dev/ttyUSB0 --baud 1000000 --id 30 --read-position --inspect
 ```
 
@@ -431,7 +437,7 @@ made the proposed standalone WCH TX/RX short-circuit loopback unnecessary; that
 loopback was not performed.
 
 Evidence is retained both under the Mac project's `tmp/` and the board's
-`/root/rescuer_fw/tmp/`:
+`/root/axeva_fw/tmp/`:
 
 - `ax-ch341-20261111/`: source provenance, build log, matching configs, module,
   chip/register diagnostics, load and installation results.
@@ -490,7 +496,7 @@ service still runs `--fake`; neither probe has been integrated into a real robot
 control loop by this test. No motion, reboot or USB reconnect test was performed.
 
 Reproduction and evidence are under `tmp/ax-imu-servo-20261111-103840/` on Mac and
-`/root/rescuer_fw/tmp/ax-imu-servo-20261111-103840/` on AX:
+`/root/axeva_fw/tmp/ax-imu-servo-20261111-103840/` on AX:
 
 - `run.py`: the exact bounded test harness and probe arguments; rerunning writes logs
   in its own directory, so copy it to a fresh project `tmp/` subdirectory for a new run.
@@ -504,7 +510,7 @@ Reproduction and evidence are under `tmp/ax-imu-servo-20261111-103840/` on Mac a
 The executed IMU command was:
 
 ```sh
-/root/rescuer_fw/tmp/ax650n-20261110/imu-probe \
+/root/axeva_fw/tmp/ax650n-20261110/imu-probe \
   --bus /dev/i2c-0 --address 0x6a --samples 3000 --hz 50
 ```
 
@@ -525,7 +531,7 @@ All 15 servos were inspected before movement: torque disabled and fault zero.
 The command executed on AX was:
 
 ```sh
-/root/rescuer_fw/tmp/ax650n-20261110/servo-probe \
+/root/axeva_fw/tmp/ax650n-20261110/servo-probe \
   --port /dev/ttyUSB0 --baud 1000000 --id 30 \
   --timeout-ms 100 --nudge-steps 8
 ```
@@ -551,7 +557,7 @@ No persistent configuration, firmware code or service configuration changed.
 Raw before/after inspections, exact command and motion feedback, summary, and independent
 validation of 390 before/after response frames are retained in
 `tmp/ax-servo-small-motion-20261111-104518/` on Mac. Raw test outputs and summary are
-also under `/root/rescuer_fw/tmp/ax-servo-small-motion-20261111-104518/` on AX.
+also under `/root/axeva_fw/tmp/ax-servo-small-motion-20261111-104518/` on AX.
 
 
 ## AX900 USB Wi-Fi driver and powered-hub verification (2026-11-11)
@@ -577,7 +583,7 @@ No kernel, DTB, rootfs or AX SDK change was needed. This kernel module was built
 on AX; the existing Mac-to-AX Rust cross-build remains unchanged and has no new C-library
 dependency.
 
-Executed from `/root/rescuer_fw/tmp/ax-wifi-20261111/src/WIFI`:
+Executed from `/root/axeva_fw/tmp/ax-wifi-20261111/src/WIFI`:
 
 ```sh
 # TMPDIR was set to the sibling project artifact directory's build-tmp/.
@@ -640,7 +646,7 @@ nmcli device wifi list ifname wlan0 --rescan yes
 ```
 
 Evidence is in `tmp/ax-wifi-20261111/` on Mac and
-`/root/rescuer_fw/tmp/ax-wifi-20261111/` on AX: source provenance, native build log,
+`/root/axeva_fw/tmp/ax-wifi-20261111/` on AX: source provenance, native build log,
 installation records, unloaded/radio-off USB controls, powered USB observations,
 three scan results, kernel logs, peripheral responses and `final-summary.json`.
 The Mac folder also contains the original ZIP and an identical copy of `8851bu.ko`.
@@ -663,14 +669,14 @@ installed. There was no controller and no USB Bluetooth driver bound before this
 replacing the kernel or rebuilding the existing Rust applications.
 
 Built natively on AX from
-`/root/rescuer_fw/tmp/ax-bt-20261111/src/BT/usb/bluetooth_usb_driver`:
+`/root/axeva_fw/tmp/ax-bt-20261111/src/BT/usb/bluetooth_usb_driver`:
 
 ```sh
 make -j4 ARCH=arm64 CROSS_COMPILE= CC=gcc HOSTCC=gcc \
     KDIR=/lib/modules/5.15.73/build
 ```
 
-`TMPDIR` was set to `/root/rescuer_fw/tmp/ax-bt-20261111/build-tmp`.
+`TMPDIR` was set to `/root/axeva_fw/tmp/ax-bt-20261111/build-tmp`.
 Build result: exit 0 in 8.926 s; matching vermagic
 `5.15.73 SMP preempt mod_unload aarch64`. The only build warning was the existing
 GCC 11.4 versus kernel GCC 9.2.1 difference. Matching headers and kernel configurations
@@ -742,7 +748,7 @@ SHA-256 of the installed artifacts:
 Source provenance, untouched source files, the native build script/log, installer,
 controller readiness records, USB bindings, scan output, regression commands and
 `summary.json` are retained in `tmp/ax-bt-20261111/` on Mac and
-`/root/rescuer_fw/tmp/ax-bt-20261111/` on AX. The Mac folder also contains the identical
+`/root/axeva_fw/tmp/ax-bt-20261111/` on AX. The Mac folder also contains the identical
 compiled `rtk_btusb.ko`. Keep the hub externally powered as established by the Wi-Fi test.
 The Rust core, probes, robotd service and AX SDK were unchanged by this work.
 
@@ -792,7 +798,7 @@ long-term USB stability or a successful all-device check in this later run.
 Local validation evidence: `tmp/commit-validation-20261111/` (Rust tests/build logs,
 UART image check, complete native build logs, source lock, install-guard/state check
 and filtered USB recurrence log). AX build evidence:
-`/root/rescuer_fw/tmp/commit-drivers-20261111/checkout/tmp/ax-drivers/`.
+`/root/axeva_fw/tmp/commit-drivers-20261111/checkout/tmp/ax-drivers/`.
 
 
 ## Direct USB connection and reboot retest (2026-11-11, 13:21 CST)
@@ -848,7 +854,7 @@ The corrected `final-summary.json` passes; no hardware test failures were hidden
 this collection correction.
 
 Evidence on Mac: `tmp/ax-reconnect-20261111/`; on AX:
-`/root/rescuer_fw/tmp/ax-reconnect-20261111/`. `wireless-check.py` and `hardware/run.py`
+`/root/axeva_fw/tmp/ax-reconnect-20261111/`. `wireless-check.py` and `hardware/run.py`
 record the commands; `hardware/analyze.py` validates protocol/sampling data;
 `finalize.py` performs the monotonic kernel check. Raw reports, boot/USB logs and the
 status-verifier output are retained under these ignored directories. This bounded

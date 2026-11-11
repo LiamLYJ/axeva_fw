@@ -29,7 +29,7 @@ fn parse_address(s: &str) -> Result<u16, String> {
 
 #[cfg(target_os = "linux")]
 fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
-    use rescuer_core::qmi8658::Qmi8658;
+    use axeva_core::qmi8658::Qmi8658;
     use std::{
         io::{self, Write},
         thread,

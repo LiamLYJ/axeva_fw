@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["rescuer-core", "robotd"]
+members = ["axeva-core", "robotd"]
 
 [workspace.package]
 version = "0.1.0"

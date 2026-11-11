@@ -1,14 +1,16 @@
-# rescuer_fw
+# axeva_fw
+
+Axeva（AXEVA）机器人固件。默认与 `../axeva` 仿真仓库相邻放置。
 
 AX Ubuntu 上的最小 Rust 固件工程，目前只保留 IMU 和 HD-1910 舵机接口。
-沿用 Microduck 的分层方式：`robotd` 管运行循环，`rescuer-core` 管数据和设备接口。
+沿用 Microduck 的分层方式：`robotd` 管运行循环，`axeva-core` 管数据和设备接口。
 
 硬件通过 Linux 标准 UART、I²C/SPI 设备接口接入。项目不使用 AX 专用 C 库，
 Rust 程序的构建和运行均不依赖 `ax_sdk` 目录。
 单独的 UART1 启动设备树准备工具 `scripts/prepare-ax-uart1.py` 使用 SDK 的 DTC/签名工具，
 不向 Rust 程序引入 SDK 库；详见实机记录。
 
-- `rescuer-core/`：14 关节模型、IMU/舵机 trait、数据校验和 FakeIo。
+- `axeva-core/`：14 关节模型、IMU/舵机 trait、数据校验和 FakeIo。
 - `robotd/`：默认 50 Hz 的采样循环，输出带时间戳的 JSON。
 - `scripts/`：Mac 交叉编译环境安装、AX 构建、ELF 检查和探测程序部署。
 - [drivers/ax650n](drivers/ax650n/README.md)：CH341 源码、Wi-Fi/BT 固定来源与统一构建安装工具。
@@ -32,6 +34,6 @@ scripts/build-ax.sh
 `robotd` 的采样循环和现有服务仍使用 FakeIo；真实硬件用独立 probe 调试。
 FakeIo 用于构建和接口验证，不模拟 BAM 电机动力学。IMU 采样与默认舵机探测不会下发扭矩或位置命令。
 
-关节顺序与姿态依据相邻的 `rescuer` 仿真项目；详见 [模型来源](docs/model-source.json)。
+关节顺序与姿态依据相邻的 `axeva` 仿真项目；详见 [模型来源](docs/model-source.json)。
 Rust 固件中已移除 XL330、策略推理、相机、ToF、手柄、蓝牙业务、网络配置、OTA、声音、Web 和上游部署脚本。
 AX Ubuntu 已另行安装 USB 串口、Wi-Fi/蓝牙内核驱动；这不改变上述 Rust 固件范围。

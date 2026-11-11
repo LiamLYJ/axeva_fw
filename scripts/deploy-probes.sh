@@ -7,7 +7,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 scripts/build-ax.sh
 stage="$(mktemp -d "$root/tmp/deploy-probes.XXXXXX")"
-remote="/root/rescuer_fw/tmp/$(basename "$stage")"
+remote="/root/axeva_fw/tmp/$(basename "$stage")"
 bin="$root/target/aarch64-unknown-linux-gnu/release"
 (cd "$bin" && shasum -a 256 robotd servo-probe imu-probe) > "$stage/SHA256SUMS"
 ssh "$host" "mkdir -p '$remote'"

@@ -1,5 +1,5 @@
 //! Standard Linux i2c-dev transport; no AX SDK linkage.
-use rescuer_core::qmi8658::RegisterBus;
+use axeva_core::qmi8658::RegisterBus;
 use std::{
     fs::{File, OpenOptions},
     io,
