@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "source_page": "https://www.lulian.cn/download/163.html",
+  "url": "https://download.lulian.cn/2026-drive/UGREEN_AIC-AX300_LinuxDriver_V1.7.zip",
+  "filename": "UGREEN_AIC-AX300_LinuxDriver_V1.7.zip",
+  "sha256": "1d1af7dda515658c7b4773fc0a19108f71514ffc76aa9367849b8f8d46d9cd91",
+  "bytes": 2825260,
+  "source_directory": "aic8800_linux_drvier",
+  "kernel_release": "5.15.73",
+  "vermagic": "5.15.73 SMP preempt mod_unload aarch64",
+  "modules": ["aic_load_fw", "aic8800_fdrv"],
+  "firmware_directory": "fw/aic8800DC",
+  "observed_storage_usb_id": "a69c:5722",
+  "observed_wireless_usb_id": "a69c:88de",
+  "bluetooth": "This tested AX300 unit is Wi-Fi only, confirmed by user; no HCI interface enumerated."
+}

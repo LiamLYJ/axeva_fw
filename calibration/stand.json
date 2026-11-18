@@ -1,0 +1,135 @@
+{
+  "schema_version": 1,
+  "name": "stand",
+  "units": "encoder_counts",
+  "approximate_pose": true,
+  "mechanical_limits_verified": false,
+  "joints": [
+    {
+      "id": 10,
+      "position_raw": 2048,
+      "offset_bytes": [
+        215,
+        7
+      ]
+    },
+    {
+      "id": 11,
+      "position_raw": 278,
+      "offset_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": 12,
+      "position_raw": 3353,
+      "offset_bytes": [
+        152,
+        7
+      ]
+    },
+    {
+      "id": 13,
+      "position_raw": 3305,
+      "offset_bytes": [
+        254,
+        7
+      ]
+    },
+    {
+      "id": 14,
+      "position_raw": 1988,
+      "offset_bytes": [
+        234,
+        135
+      ]
+    },
+    {
+      "id": 20,
+      "position_raw": 2939,
+      "offset_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": 21,
+      "position_raw": 2095,
+      "offset_bytes": [
+        170,
+        135
+      ]
+    },
+    {
+      "id": 22,
+      "position_raw": 2048,
+      "offset_bytes": [
+        201,
+        6
+      ]
+    },
+    {
+      "id": 23,
+      "position_raw": 1322,
+      "offset_bytes": [
+        192,
+        7
+      ]
+    },
+    {
+      "id": 24,
+      "position_raw": 3158,
+      "offset_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": 30,
+      "position_raw": 2014,
+      "offset_bytes": [
+        52,
+        134
+      ]
+    },
+    {
+      "id": 31,
+      "position_raw": 1653,
+      "offset_bytes": [
+        46,
+        134
+      ]
+    },
+    {
+      "id": 32,
+      "position_raw": 2078,
+      "offset_bytes": [
+        156,
+        135
+      ]
+    },
+    {
+      "id": 33,
+      "position_raw": 1104,
+      "offset_bytes": [
+        0,
+        0
+      ]
+    }
+  ],
+  "excluded_servos": [
+    {
+      "id": 34,
+      "offset_bytes": [
+        0,
+        0
+      ]
+    }
+  ],
+  "acceleration_reference_m_s2": [
+    9.345638489664713,
+    -0.26438370865885413,
+    -2.4716939872233072
+  ]
+}

@@ -5,7 +5,10 @@
 
 ## 当前工程
 
-工作区只有 `axeva-core` 和 `robotd` 两个 crate。`robotd` 的循环通过 `RobotIo` 读取数据；
+工作区包含 `crates/axeva-core` 和 `crates/robotd` 两个 Cargo package，由根目录的
+`Cargo.toml` 统一管理。`axeva-core` 提供一个库 crate；`robotd` 提供平台传输库及
+`robotd`、`imu-probe`、`servo-probe` 三个可执行 crate。库调用发生在进程内。
+`robotd` 主程序当前通过 `RobotIo` 读取 FakeIo 数据；
 `Devices<I, S>` 将独立的 `Imu` 与 `ServoBus` 实现组合起来，不要求它们共享串口。
 采样不会发位置或扭矩命令。库的写接口先检查非有限值和关节范围，再交给舵机后端。
 
@@ -24,7 +27,7 @@
 硬件接入由 Rust 驱动实现协议，使用板上 Linux 内核暴露的标准接口：
 
 - HD-1910：通过 `/dev/tty*` 串口节点和 termios 配置 UART，再收发舵机协议报文。
-- IMU：按实际连接使用 `/dev/i2c-*` 的 i2c-dev 接口或 `/dev/spidev*` 的 spidev 接口。
+- IMU：当前 QMI8658A 使用 `/dev/i2c-0` 的 i2c-dev 接口，地址默认 `0x6a`。仓内尚无 SPI 传输实现。
 
 这些接口以板上内核、设备树和引脚配置已正确提供设备节点为前提。
 Rust 标准库或 Rust 驱动 crate 对 Linux 系统调用、ioctl、libc 的使用属于通用系统接口；
@@ -42,9 +45,45 @@ scripts/build-ax.sh --offline
 工具版本由 `rust-toolchain.toml` 和 `scripts/requirements-build.txt` 固定。
 Zig 和 cargo-zigbuild 放在项目 `.tools/ax-build/`，临时文件及缓存放在项目 `tmp/`。
 `build-ax.sh` 会检查产物为 Linux ARM64 ELF、正确动态加载器、glibc 需求不超过 2.35。
-脚本的 ABI 检查不代表已经在板子上执行。
+构建末尾自动调用 `scripts/verify-ax.py`，只解析 ELF 文件，列出动态库依赖，
+检查 AArch64、`/lib/ld-linux-aarch64.so.1` 和 GLIBC 上限。它不会执行 ARM 程序，
+也不验证板端动态库是否齐全或硬件是否正常。
 
-产物：`target/aarch64-unknown-linux-gnu/release/robotd`。
+三个产物统一位于 `target/aarch64-unknown-linux-gnu/release/`：
+`robotd`、`imu-probe`、`servo-probe`。
+
+<a id="probe-deployment"></a>
+
+## 独立 probe 与姿态入口部署
+
+先将本仓以相同布局放到板端 `/root/axeva_fw/`，确保脚本和 `calibration/` 来自同一版本。
+`init_stand_switch.py` 默认读取项目 `bin/` 中的 `servo-probe` 和 `imu-probe`；
+`servo-status-audit.py` 也固定使用该位置。更新前先停止姿态控制并确认舵机卸力。
+
+在 Mac 仓库根目录运行：
+
+```sh
+scripts/deploy-probes.sh root@BOARD_IP
+```
+
+此脚本只将三个二进制和 `SHA256SUMS` 上传到板端新的
+`/root/axeva_fw/tmp/deploy-probes.*` 目录，打印路径并校验；不启动程序或更新 `bin/`。
+在 AX 上把下面的 `REPLACE_WITH_PRINTED_NAME` 替换为脚本输出的实际目录名，再执行：
+
+```sh
+cd /root/axeva_fw
+probe_stage=/root/axeva_fw/tmp/deploy-probes.REPLACE_WITH_PRINTED_NAME
+(cd "$probe_stage" && sha256sum -c SHA256SUMS)
+mkdir -p bin
+install -m0755 "$probe_stage/servo-probe" "$probe_stage/imu-probe" bin/
+python3 scripts/init_stand_switch.py --target cycle --speed 16 --check
+```
+
+这是预检，不执行姿态动作；IMU 采样会配置易失性采样寄存器，舵机仅被读取。
+回放和保持命令见[init/stand 指南](init-stand-switch.md)。
+单独使用 `init_stand_switch.py --binary-dir <目录>` 可改用暂存目录里的两个 probe，
+但不会改变脚本所加载的标定文件位置。
+
 
 ## 板上运行
 
@@ -59,7 +98,7 @@ Zig 和 cargo-zigbuild 放在项目 `.tools/ax-build/`，临时文件及缓存�
 
 ### systemd 服务
 
-`robotd/systemd/robotd.service` 把 robotd 注册为系统服务，ExecStart 固定 `--fake`；
+`crates/robotd/systemd/robotd.service` 把 robotd 注册为系统服务，ExecStart 固定 `--fake`；
 实物驱动接入后需同步更新这一行。服务只启动采样循环，不带任何扭矩/位置命令，
 启动进程不会让关节动作。
 
@@ -71,7 +110,7 @@ scripts/deploy-ax.sh root@BOARD_IP
 
 或手动分步：`scripts/build-ax.sh` 后把产物
 `target/aarch64-unknown-linux-gnu/release/robotd` 和
-`robotd/systemd/robotd.service` 传到板上，再以 root 执行
+`crates/robotd/systemd/robotd.service` 传到板上，再以 root 执行
 `scripts/install-service.sh <binary> <unit>`。安装脚本会写入
 `/usr/local/bin/robotd` 和 `/etc/systemd/system/robotd.service`，并
 `systemctl enable --now robotd.service`（开机自启）。日常管理：
@@ -93,41 +132,20 @@ python3 scripts/check-model.py
 ```
 
 Rust 单元测试在开发机上验证数学/接口，不连接硬件；交付程序仍由 AX 交叉构建脚本产生。
-`check-model.py` 直接对照相邻 axeva 的 XML/Python 常量，不加载 MuJoCo 或训练依赖。
+`check-model.py` 直接对照相邻 axeva 的 XML/Python 常量与 `crates/axeva-core/src/model.rs`，
+不加载 MuJoCo 或训练依赖。可用 `--reference-root <路径>` 指定仿真仓。
+`docs/model-source.json` 是导入时的模型来源记录，脚本没有读取它来选择运行文件；
+其中历史硬件空值不代表当前尚未接入 IMU 或舵机。
 
-## 接下来只接两类硬件
+## 实物接口与模型边界
 
-1. HD-1910：确认具体后缀和 UART 协议/寄存器表，再实现 `ServoBus`，配置每关节 ID、
-   零位、方向和角度换算。先读状态，随后单关节验证扭矩和小幅目标；不沿用 XL330 地址或 ID。
-2. IMU：确认型号、I²C/SPI 接口和安装方向，再实现 `Imu`。机体坐标为 x 前、y 左、z 上；
-   角速度 rad/s、加速度 m/s²、姿态按 body→world 的 wxyz 表示，无融合时姿态为 None。
+独立 `imu-probe` 已在 AX 通过 Linux I²C 读取 QMI8658A；`servo-probe` 已通过
+USB–UART 和经电平转换的原生 UART1 读取 15 只 HD-1910，并在支撑条件下执行示教回放。
+其寄存器和协议实现已存在，剩余工作是将实物传输和单位转换统一接入
+`Imu` / `ServoBus` / `RobotIo`；当前主程序 `robotd --fake` 尚未使用这些实物路径。
 
-更新：独立 `imu-probe` 已在 AX650N 通过 I2C0 读取 QMI8658A，见 [AX650N 实机记录](ax650n-hardware.md)。
-当前仍没有接入 `RobotIo` 的实物 IMU/HD-1910 `ServoBus` 后端、姿态融合、策略或步态。独立的 `servo-probe` 已在 Mac 经扩展板完成单电机串口探测与小幅动作，详见 [PC 舵机调试记录](servo-pc-bringup.md)。
-
-## 2026-11-02 验证记录
-
-- `scripts/setup-mac.sh`：完成，Rust 1.94.1、cargo-zigbuild 0.20.1、Zig 0.13.0。
-- `scripts/build-ax.sh --offline`：release 交叉编译成功，ELF 为 AArch64，依赖
-  `libpthread.so.0` 和 `libc.so.6`，实际最高 glibc 符号版本 2.34（目标上限 2.35）。
-- `cargo test --workspace --locked --offline`：8 个测试通过。
-- `python3 scripts/check-model.py`：14 个关节名称/顺序、姿态、限位与 axeva 源文件一致。
-- ARM64 二进制 SHA-256：`0bc17d69d80a43234979ca6dd1556be2427829ba0f8f21eb3495ca1d376dc25a`。
-- 板上临时验证目录：`/root/axeva_fw/tmp/mac-build.zbwCzo/`，包含 `robotd` 与 `smoke.jsonl`。
-  上传前后 SHA-256 一致，动态库全部解析成功。
-- 板上 `--fake --ticks 100 --print-every 50`：成功，最后一条记录为 tick 100、
-  elapsed_us 1986942、overruns 0，14 关节与 IMU 字段均符合预期。
-
-这次有限时长的 FakeIo 测试证明了编译链、ABI 和程序启动/采样路径；它不代表硬件驱动、
-物理运动闭环或长期实时性验证。未安装自启动服务。
-
-## 2026-11-08 robotd systemd 服务
-
-- 新增 `robotd/systemd/robotd.service`：ExecStart 固定 `--fake`，只启动采样循环，
-  不包含扭矩/位置命令；`Restart=on-failure`，root 运行，日志进 journald。
-- 新增 `scripts/install-service.sh`：板上 root 安装二进制与 unit 并
-  `systemctl enable --now robotd.service`。
-- 新增 `scripts/deploy-ax.sh HOST`：Mac 上构建、scp 并在板上执行安装。
-- 板上实测（ax650，Ubuntu 22.04.5，systemd 249.11）：scp 后执行 install-service.sh，
-  服务 active/running，journal 每 50 tick 输出一条采样 JSON；`systemctl stop/start`
-  循环正常，开机自启 enabled。板上遗留 /tmp 文件已清理。
+`calibration/init.json` 与 `stand.json` 保存的是编码器计数及预期偏移，部分关节已做
+坐标重编号。这不等于建立了模型弧度与实物零位/方向的映射，也不等于标定了机械极限。
+IMU 当前输出传感器轴下的数据；安装旋转、融合姿态、策略及自主平衡仍未接入。
+硬件接线与历史验证见[AX650N 指南](ax650n-hardware.md)，
+当前受支撑回放及其限制见[init/stand 指南](init-stand-switch.md)。

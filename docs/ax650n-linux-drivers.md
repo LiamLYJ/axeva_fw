@@ -1,28 +1,13 @@
-# AX650N Ubuntu 驱动安装指南：USB 串口、Wi-Fi 与蓝牙
+# AX650N Ubuntu：USB 串口、Wi-Fi 与蓝牙
 
-命名说明：本文工程名和示例路径已统一为 Axeva。历史日志及既有板端目录仍以各自
-原始 manifest 为准；本地仓库改名不会自动迁移板端文件。
-改名前 Mac 侧的 `tmp/` 原始证据现位于仓库外的
-`../axeva_fw_archive/pre-rename-20261111/tmp/`，历史记录中的目录以该归档根目录查找。
+适用基线为 Ubuntu 22.04.5、Linux 5.15.73、aarch64。先核对 USB 芯片和运行内核；
+AX900 的 RTL8851BU/Wi-Fi 与 BT 包不适用于 AX300/AIC8800DC。AX300 只有 Wi-Fi。
+AX300 固定来源及规则位于 `drivers/ax650n/aic8800/`，见[AX300 支持范围](#ax300)。
+以下统一安装工具的 `wifi` / `bt` 特指 AX900；尚未集成 AX300 构建和安装。
 
-整理日期：2026-11-11。适用于本次实际调通的 AX650N Demo + Ubuntu 22.04.5 +
-Linux 5.15.73（aarch64）。本文将已执行的操作整理成安装、验证和排障流程；
-完整测试过程保留在 [AX650N 实机记录](ax650n-hardware.md)。
-
-**现有开发板已经完成这三类驱动的安装，不需要重复执行安装步骤。**
-下文用于同版本系统的重建与维护。手工示例目录为 `tmp/ax-linux-drivers/`，
-统一工具默认使用 `tmp/ax-drivers/`；
-历史测试使用的目录名、散列和验证范围见末尾记录。更换内核、板卡或 USB 型号后，应重新核对兼容性。
-
-阅读入口：[构建前提](#prerequisites) · [源码准备](#sources) · [USB 串口](#usb-serial) ·
-[Wi-Fi](#wifi) · [蓝牙](#bluetooth) · [原生 UART1](#native-uart) ·
-[排障](#troubleshooting) · [更新与回退](#maintenance) · [验证记录](#evidence)
-
-最新复测（13:21）：用户改用 USB-A/Type-C 转接线并重启后，AX900 直接挂在 USB 总线，
-中间不再经过扩展坞。三类驱动自动加载；180.040 秒观察无重枚举/断连，三轮 Wi-Fi/蓝牙
-并发扫描及 IMU/15 舵机通信均通过。新 IP 为 `10.126.19.156`。
-12:01–12:03 的旧扩展坞断连记录仍保留；此次结果不能证明其根因或长期稳定性。
-详见[直连与重启复测](ax650n-hardware.md#direct-usb-connection-and-reboot-retest-2026-11-11-1321-cst)。
+历史安装与扫描通过不能证明当前连接稳定。曾观察到 USB 周期性重枚举；独立供电、
+线材及接法改变会影响结果，根因尚未确定。驱动验证、热点扫描、联网传输、蓝牙扫描
+和蓝牙配对是不同检查，不应互相替代。原生 UART/I2C 接线见[硬件指南](ax650n-hardware.md)。
 
 ## 已纳入版本管理的构建工具
 
@@ -34,7 +19,7 @@ Linux 5.15.73（aarch64）。本文将已执行的操作整理成安装、验证
 在项目根目录准备源码（Mac 或 AX，二选一）：
 
 ```bash
-python3 scripts/ax-drivers.py prepare --archive tmp/ax-wifi-20261111/UGREEN_CM845-75109_V1.1.zip
+python3 scripts/ax-drivers.py prepare --archive tmp/ax-drivers/UGREEN_CM845-75109_V1.1.zip
 # 缓存不存在时显式下载固定版本：
 # python3 scripts/ax-drivers.py prepare --download
 ```
@@ -55,17 +40,20 @@ python3 scripts/ax-drivers.py verify
 `python3 scripts/ax-drivers.py verify --scan` 做有限时长扫描；不配对或连接设备。
 `--driver ch341|wifi|bt` 可单独处理一个组件。所有产物和日志仍留在项目 `tmp/`。
 
-## 1. 当前安装结果与软件分层
+<a id="evidence"></a>
+
+## 1. 历史安装结果与软件分层
 
 | 功能 | 硬件 / USB VID:PID | Linux 驱动 | 设备接口 | 已验证结果 |
 | --- | --- | --- | --- | --- |
 | USB 转 UART | WCH CH340/CH341 系列适配器，`1a86:7523`，本次版本寄存器 `0x31` | `ch341.ko` | `/dev/ttyUSB0` | 15 只 HD-1910 通信；模块卸载/重载后复测通过 |
 | Wi-Fi | 绿联 AX900 CM845-75109，RTL8851BU，`0bda:b851` | `8851bu.ko`，USB driver 名 `rtl8851bu` | `wlan0` | 2.4/5 GHz 热点扫描；扩展坞独立供电后约 96 秒无断连 |
 | 蓝牙 | 同一只 AX900 的 Bluetooth USB interfaces | `rtk_btusb.ko` + 两个固件文件 | `hci0`，BlueZ / D-Bus | 控制器启用、30 秒发现扫描、与 Wi-Fi 同时扫描 |
-| AX 原生 UART1 | AX650N UART1，非 USB 设备 | 系统已有串口控制器驱动 + pinmux / DTB | `/dev/ttyS1` | 内部回环及 AX TX → Mac 接收通过；直接连接舵机未打通 |
+| AX 原生 UART1 | AX650N UART1，经外部 1.8/3.3 V 转换 | 系统已有串口控制器驱动 + pinmux / DTB | `/dev/ttyS1` | 经电平转换后已读回全部 15 个 ID，并完成受支撑回放；[验证范围](ax650n-hardware.md#native-uart1-validation) |
 
-设备序号是本次实测值。增加 USB 串口或无线设备后，`ttyUSB0`、`wlan0`、`hci0`
-可能变化，应通过 USB ID 和 sysfs 绑定确认实际对象。
+USB 安装与无线发现记录主要来自 2026-11-11，原生 UART 结果包含后续验证；
+表格不是当前设备在线状态。设备序号是当时实测值。增加 USB 串口或无线设备后，
+`ttyUSB0`、`wlan0`、`hci0` 可能变化，应通过 USB ID 和 sysfs 绑定确认实际对象。
 
 数据经过的层次如下：
 
@@ -179,18 +167,18 @@ PY
 - 操作参考：[AX USB Wi-Fi/BT 文档](https://wiki.aixin-chip.com/pages/viewpage.action?pageId=244804196)。
   实际使用的是公开的绿联原厂包，未声称它与 Wiki 附件逐字节一致。
 
-Mac 执行；`AX_SSH` 是本次地址，DHCP 变化后需替换为板子的实际地址：
+Mac 执行；将 `BOARD_IP` 替换为板子的实际地址：
 
 ```bash
 set -eu
 cd /Users/lyj/Desktop/nn/axeva_fw
-AX_SSH=root@10.126.20.146
+AX_SSH=root@BOARD_IP
 stage="$PWD/tmp/ax-linux-drivers"
 mkdir -p "$stage/ch341"
 cp drivers/ax650n/ch341/ch341.c drivers/ax650n/ch341/Makefile \
   drivers/ax650n/ch341/LICENSE "$stage/ch341/"
 
-cached_zip="$PWD/tmp/ax-wifi-20261111/UGREEN_CM845-75109_V1.1.zip"
+cached_zip="$PWD/tmp/ax-drivers/UGREEN_CM845-75109_V1.1.zip"
 if test -f "$cached_zip"; then
   cp "$cached_zip" "$stage/UGREEN_CM845-75109_V1.1.zip"
 else
@@ -294,7 +282,7 @@ udevadm info --query=property --name=/dev/ttyUSB0
 复用当前已部署的 Rust probe，先做只读检查：
 
 ```bash
-probe_dir=/root/axeva_fw/tmp/ax650n-20261110
+probe_dir=/root/axeva_fw/bin
 "$probe_dir/servo-probe" --port /dev/ttyUSB0 --baud 1000000 --id 30 --read-position
 "$probe_dir/servo-probe" --port /dev/ttyUSB0 --baud 1000000 --scan
 ```
@@ -302,9 +290,8 @@ probe_dir=/root/axeva_fw/tmp/ax650n-20261110
 预期 ID 为 `10–14、20–24、30–34`。PING/READ 回复状态应为 0。
 这些命令不启用扭矩、不设置目标位置。串口有有效回复不能代替机构限位、零位和运动验证。
 
-新镜像没有该历史 probe 目录时，在 Mac 项目根目录运行
-`scripts/deploy-probes.sh root@<实际IP>`；它会构建、上传、核对 SHA-256 并输出新的部署目录。
-据其输出设置 `probe_dir`，不要假定每次都部署到上面的历史路径。
+若还没有 `bin/`，按[probe 部署说明](bringup.md#probe-deployment)安装；
+也可把 `probe_dir` 设为 `deploy-probes.sh` 输出的暂存目录。该脚本不会自动更新 `bin/`。
 
 <a id="wifi"></a>
 
@@ -440,8 +427,8 @@ hciconfig -a
 | 节点 | `/dev/ttyS1` | 本次 `/dev/ttyUSB0` |
 | 使能关键 | DTB status、pinctrl、已有 UART 控制器驱动 | USB 枚举、`ch341.ko` 绑定 |
 | 实物电平 | AX J21 UART1 是 1.8 V | 本次适配器已测得 3.3 V 逻辑 |
-| 与舵机结果 | 直接接扩展板未打通 | 15 只通信通过 |
-| 已验证 UART1 能力 | 内部回环；AX TX → WCH RX → Mac 的 100 帧、27,900 字节逐字节一致 | 完整舵机 PING/READ 路径 |
+| 与舵机结果 | 经电平转换并修正接线后，15 只通信及受支撑回放通过 | 15 只通信通过 |
+| 验证范围 | 内部回环、外部发送、后续完整舵机通信；见[记录](ax650n-hardware.md#native-uart1-validation) | 完整舵机 PING/READ 路径 |
 
 AX650N 管脚映射：TXD = BH26 / GPIO0_A28 / J21-2；RXD = BF26 / GPIO0_A29 / J21-1。
 UART1 使用 `/soc/ax_uart@2017000`，控制器 MMIO 为 `0x02017000`。
@@ -456,7 +443,7 @@ cat /proc/tty/driver/serial
 使能片段在 [uart1-enable.dtsi](../boards/ax650n/uart1-enable.dtsi)，
 离线镜像准备工具在 [prepare-ax-uart1.py](../scripts/prepare-ax-uart1.py)。
 工具以本板原始 DTB 分区备份为输入，验证/修改/签名候选镜像，不会自动连接或写板。
-具体备份、签名、属性比较和写入验证见 [实机记录](ax650n-hardware.md)。
+具体备份、签名、属性比较、`fsync`、回读验证和重启见 [UART1 DTB 历史安装记录](ax650n-hardware.md#uart1-dtb-installation-record)。
 设备树安装不是 `modprobe` 操作，不能把旧板分区号和签名镜像无条件复制到另一块板。
 
 要把原生 UART1 接到扩展板，需要 TX/RX 两个方向正确的 1.8↔3.3 V 电平转换，
@@ -473,7 +460,7 @@ UART1 的外部发送测试不证明 AX 接收路径、3.3 V 耐受性或舵机�
 | AX900 显示 `0bda:1a2b` / DISK | 是否仍在安装盘模式，查看 modeswitch 日志和厂商说明 | 本次系统自动切换到 `0bda:b851`；未手动运行切换工具 |
 | `1a86:7523` 存在但无 `ttyUSB*` | `modinfo ch341`、绑定和 `dmesg` | 本次原因是缺 CH341 模块 |
 | 设备节点存在但舵机读不到 | 接线、共地、供电、1 Mbps/8N1、重复 ID | 本次修正接线后同一驱动和 Rust 程序立即正常 |
-| Wi-Fi 开启后整个 hub 周期断连 | `journalctl -k` 中的 USB disconnect、两条 USB 总线、供电 | 加独立供电后恢复；不是只看 Wi-Fi 扫描超时 |
+| Wi-Fi 开启后整个 hub 周期断连 | `journalctl -k` 中的 USB disconnect、两条 USB 总线、供电 | 独立供电改善过有限观察窗，但后续仍有重枚举；根因未定 |
 | `modprobe` 报 Invalid module format / Unknown symbol | `uname -r`、vermagic、headers、Module.symvers、内核日志 | 不能用强制加载掩盖 ABI 不匹配 |
 | `No default controller available` | `hci0`、绑定、固件日志、BlueZ 就绪 | 刚加载后先有界等待 |
 | 蓝牙 Blocked / Busy | `rfkill list`、初始化/上电是否仍在进行 | 本次解除 soft block 并等待后恢复 |
@@ -517,49 +504,34 @@ Wi-Fi 自动连接仍未验证；模块自动加载、无线发现和 AP 连接�
 不需要为了回退一个 USB 模块去重刷 rootfs、DTB 或清空整个模块目录。
 固件可能被其他同型号设备共用，恢复/移除前应确认使用关系。
 
-<a id="evidence"></a>
+<a id="ax300"></a>
 
-## 12. 验证记录、版本和证据位置
+## 12. AX300 / AIC8800DC 的来源与支持范围
 
-下列结果来自 2026-11-11 的实机记录；最后一行为改接并重启后的最新复测。
+本次更换的绿联 AX300 是仅 Wi-Fi 设备，不能沿用 AX900 的 `8851bu`、`rtk_btusb`
+或蓝牙固件。仓内保存的是固定来源和模式切换规则：
 
-| 项目 | 当次测量 | 尚未覆盖 |
-| --- | --- | --- |
-| 舵机初次 USB 验证 | 15 个 ID；150/150 次 PING+位置读成功；重载后 15/15 通过 | 全行程、承载运动与标定 |
-| IMU + 舵机并发 | 60.683 s；3,000 个新鲜 IMU 样本；4,335/4,335 次舵机 PING+READ | 实时控制闭环；IMU 有 9 次调度超期，非 I²C 失败 |
-| 独立供电 Wi-Fi | 95.953 s；三次 64/64/65 个 BSS；无新 USB 断连或内核告警 | AP 关联、DHCP、联网、吞吐和重启 |
-| 蓝牙 + Wi-Fi | 30 s；65 个不同蓝牙地址；同时 Wi-Fi 47 个 BSS；HCI errors 0/0 | 配对、GATT 数据、音频、持续收发共存、重启 |
-| 蓝牙期间外设复查 | QMI8658A 身份、ID 30 PING/位置读通过 | 不代表再次遍历全部 15 只 |
-| 直连并重启复测 | 180.040 s 无 USB 变化；Wi-Fi 59/61/60 BSS，BT 52/58/56 地址；IMU 3,000 样本；15 舵机 4,335/4,335 次 PING+READ | 14 次 IMU 调度超期；未做舵机运动、无线关联/配对或长时间数据传输 |
-
-BSS 数量不是去重 SSID 数；蓝牙地址可能包含随机/私有地址，不等于物理设备数量。
-上述通信数据也不证明 `robotd` 已接入真实硬件闭环；其现有服务仍为 FakeIo。
-
-版本与 SHA-256（下列 `.ko` 是当次二进制指纹；相同源码重建可能因工具链、路径等产生不同字节）：
-
-| 文件 | 版本 / 来源 | SHA-256 |
-| --- | --- | --- |
-| `ch341.c` | Linux 5.15.73，提交见第 4 节 | `f66d070eab6235b8a5c7a06a283d2feecb8fa3d81bc1323c847c2d2cbf7bd410` |
-| 绿联 ZIP | CM845-75109 V1.1 | `a5bbe1b14efecde42306c92cdc637b76de9df0e30b057f5b5dc6f445c0dff53b` |
-| `ch341.ko` | 当次原生编译 | `45f91df11c8791de16a27121fe6ba7389ea00e4995a103c2f52ba4ea0d80a4ce` |
-| `8851bu.ko` | `v1.19.10-95-gd09729e85.20241205` | `ebdf2df61dc7e2931be41f4296c107f7311e02e39e675b775cb3ac799b03b93f` |
-| `rtk_btusb.ko` | `3.1.e237f31.20230921-183412` | `f95cd3821b8fcf49ba380ebdf614afff34ac9e8511976f794f71c87fac3c054c` |
-| `rtl8851bu_fw` | 同包 USB 蓝牙固件 | `e6852868b550f5a3beb6a698bff45515c68dd2b8b11cec75f34fc64b86a9ff5e` |
-| `rtl8851bu_config` | 同包 USB 蓝牙配置 | `2f9968b88d3f434fd67ffa00387fb7eaf0f04e2f9d04e6c5e22f39d359a53c4a` |
-
-原始证据在 Mac 项目 `tmp/`，相应记录也保存在 AX `/root/axeva_fw/tmp/`：
-
-| 目录 | 主要内容 |
+| 项目 | 当前仓库记录 |
 | --- | --- |
-| `ax-ch341-20261111/` | 源码来源、配置对比、build.log、ch341.ko、安装和绑定结果 |
-| `ax-usb-servo-rewired-20261111-102755/` | 全 ID 扫描、150 次读回、模块重载后验证 |
-| `ax-imu-servo-20261111-103840/` | 约一分钟的 IMU/舵机并发原始数据和统计 |
-| `ax-wifi-20261111/` | 原厂 ZIP、构建/安装记录、USB 供电对照、final-summary.json |
-| `ax-bt-20261111/` | 原厂源码/固件、构建/安装记录、异步就绪处理、scan log、summary.json |
-| `ax-reconnect-20261111/` | 直连重启、180 秒 USB/无线观察、IMU/15 舵机复测、按单调时间核对的内核日志 |
-| `ax650n-uart1/`、`ax-uart-to-mac-20261111/` | 原生 UART1 DTB 与外部 TX 测试证据 |
+| 来源锁 | [`aic8800/sources.json`](../drivers/ax650n/aic8800/sources.json) |
+| 原厂归档 | `UGREEN_AIC-AX300_LinuxDriver_V1.7.zip`；字节数和 SHA-256 由来源锁给出 |
+| 包内源码目录 | `aic8800_linux_drvier`（沿用原厂拼写） |
+| 模块名 | `aic_load_fw`、`aic8800_fdrv` |
+| 包内固件目录 | `fw/aic8800DC` |
+| 对应内核基线 | Linux `5.15.73`、aarch64；仍需匹配 prepared headers 和模块 ABI |
+| 虚拟磁盘 / 无线 USB ID | `a69c:5722` / `a69c:88de` |
 
-`tmp/` 被 `.gitignore` 排除，不随 Git 克隆传递；不要把以上路径当成仓库自带的二进制包。
-源码出处、校验值、构建和安装步骤已经写入本文，因此新 checkout 可以按来源重新准备。
-需要保留现场二进制或完整原始日志时，另行归档这些目录；无线扫描日志包含附近设备标识，
-不应为整理文档而把它们批量加入 Git。仓库文档不保存 SSH 或 Wi-Fi 密码。
+[`70-axeva-ax300.rules`](../drivers/ax650n/aic8800/70-axeva-ax300.rules) 是 udev 规则：
+匹配该虚拟磁盘的整盘添加事件后调用 `/usr/bin/eject`，使设备切换成无线网卡模式。
+文件放在仓库里不会自动生效；实际部署需将规则安装到板端 udev 规则目录、确保
+`eject` 可用并重载规则。模式切换不包含内核模块编译、固件安装或联网配置。
+
+`scripts/ax-drivers.py` 当前只读取上层 `drivers/ax650n/sources.json`，
+`--driver wifi` / `--driver bt` 都指 AX900；不能用它们安装 AX300。
+AX300 的自动构建/安装流程尚未纳入该工具，也没有在 Git 中内置其原厂源码包。
+重建需取得固定归档，先校验来源锁中的大小/哈希，再结合原厂构建说明与本板内核环境；
+不要把这里的来源清单当作已完成的通用安装器。
+
+历史排查出现过 USB 周期断连；模式切换和驱动绑定成功不证明当前连接稳定。
+检查时先确认 `lsusb` 的设备身份及持续枚举，再核对模块绑定、无线接口和扫描。
+本设备没有蓝牙，缺少 `hci0` 不应按 AX900 的蓝牙安装步骤处理。

@@ -3,10 +3,12 @@
 This workspace contains IMU and servo abstractions, deterministic fake devices,
 a fake sampling executable, and standalone QMI8658A/HD-1910 probes. Read README.md and docs/bringup.md before changing it.
 
+- Rust packages live in crates/axeva-core and crates/robotd; Cargo commands run from the repository root.
 - Build AX binaries with scripts/build-ax.sh; temporary files belong in this repository's tmp/.
 - Run cargo test --workspace --locked for core changes and cargo fmt --all --check.
 - Keep the 14-joint ordering aligned with the sibling axeva project's MJCF actuator list.
-- Physical joint calibration and the IMU mounting rotation are not yet configured.
+- Taught encoder poses and expected offsets are stored in calibration/. Model-radian
+  zero/sign mapping, mechanical travel limits and IMU mounting rotation remain uncalibrated.
   Consult docs/ax650n-hardware.md and docs/servo-pc-bringup.md for verified hardware facts.
   Do not infer servo registers from XL330 defaults or the BAM model's sts3215 identifier.
 - Use standard Linux UART/termios, i2c-dev and spidev interfaces for hardware access.
