@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 axeva-core = { path = "../axeva-core" }
 clap.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 serialport = { version = "=4.9.0", default-features = false }
 

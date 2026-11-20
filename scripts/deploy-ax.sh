@@ -9,7 +9,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 scripts/build-ax.sh
 bin="target/aarch64-unknown-linux-gnu/release/robotd"
-unit="robotd/systemd/robotd.service"
+unit="crates/robotd/systemd/robotd.service"
 # Staging happens in the *board's* /tmp: the scp destination and every path
 # inside the ssh string below are remote. The Mac's /tmp is never touched.
 scp "$bin" "$unit" scripts/install-service.sh "${host}:/tmp/"

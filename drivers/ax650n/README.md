@@ -1,7 +1,9 @@
 # AX650N Linux driver sources
 
-This directory pins the dependencies used for the 2026-11-11 IMU/servo/Wi-Fi/BT
-bring-up. The maintained tool is [scripts/ax-drivers.py](../../scripts/ax-drivers.py);
+This directory pins Linux USB driver dependencies from the 2026-11-11
+bring-up and the later AX300 replacement. Rust protocol code lives separately
+in `crates/`; Cargo does not build or link these kernel modules.
+The maintained tool is [scripts/ax-drivers.py](../../scripts/ax-drivers.py);
 see the [installation guide](../../docs/ax650n-linux-drivers.md) for wiring,
 matching-kernel prerequisites, activation, validation and rollback.
 
@@ -70,3 +72,14 @@ python3 -m unittest discover -s scripts/tests -v
 The maintained tool has also rebuilt all three modules from the locked sources on
 AX650N Linux 5.15.73. Fresh build artifacts were not installed during that validation;
 see the hardware record for the later Type-C hub disconnect recurrence and its limits.
+
+## AX300 replacement (2026-11-12)
+
+`aic8800/sources.json` pins the separate official AX300 V1.7 package;
+`aic8800/70-axeva-ax300.rules` switches only its `a69c:5722` virtual disk to radio mode.
+The existing tool above remains scoped to CH341 and Realtek AX900; its `wifi`
+selection does not read this AX300 manifest. AX300 build/install automation is
+not implemented by that tool. See the [AX300 source and support scope](../../docs/ax650n-linux-drivers.md#ax300)
+for the pinned modules, package firmware directory and mode-switch deployment
+requirements. This tested adapter has no Bluetooth. Source locks and rules are
+installation inputs, not proof that the current USB connection is stable.

@@ -17,7 +17,7 @@ joints = {j.attrib["name"]: j for j in xml.findall(".//worldbody//joint")}
 module = ast.parse((reference / "axeva_constants.py").read_text())
 home_map = next(ast.literal_eval(n.value) for n in module.body if isinstance(n, ast.Assign)
                 and any(isinstance(t, ast.Name) and t.id == "HOME_JOINT_POS" for t in n.targets))
-source = (root / "axeva-core/src/model.rs").read_text()
+source = (root / "crates/axeva-core/src/model.rs").read_text()
 
 def array(name):
     match = re.search(r"pub const " + name + r"[^=]*=\s*(\[.*?\]);", source, re.S)

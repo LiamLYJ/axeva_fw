@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["axeva-core", "robotd"]
+members = ["crates/axeva-core", "crates/robotd"]
 
 [workspace.package]
 version = "0.1.0"

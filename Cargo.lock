@@ -230,6 +230,7 @@ dependencies = [
  "axeva-core",
  "clap",
  "libc",
+ "serde",
  "serde_json",
  "serialport",
 ]

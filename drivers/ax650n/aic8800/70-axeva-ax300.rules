@@ -1,0 +1,3 @@
+# UGREEN AX300: eject only its virtual driver disk to expose a69c:88de.
+# Match the whole disk once, not its partitions; do not reset other USB devices.
+ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ATTRS{idVendor}=="a69c", ATTRS{idProduct}=="5722", RUN+="/usr/bin/eject /dev/%k"
