@@ -5,7 +5,7 @@ test:
   stage: test
   tags:
     - axeva
-  image: "rust:${RUSTUP_TOOLCHAIN}-bookworm"
+  image: "public.ecr.aws/docker/library/rust:${RUSTUP_TOOLCHAIN}-bookworm"
   variables:
     # Match rust-toolchain.toml and use the runner's native target.
     RUSTUP_TOOLCHAIN: "1.94.1"
