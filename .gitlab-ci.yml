@@ -1,0 +1,23 @@
+stages:
+  - test
+
+test:
+  stage: test
+  tags:
+    - axeva
+  image: "rust:${RUSTUP_TOOLCHAIN}-bookworm"
+  variables:
+    # Match rust-toolchain.toml and use the runner's native target.
+    RUSTUP_TOOLCHAIN: "1.94.1"
+    CARGO_HOME: "${CI_PROJECT_DIR}/.cache/cargo"
+  cache:
+    key:
+      files:
+        - Cargo.lock
+        - rust-toolchain.toml
+    paths:
+      - .cache/cargo/registry/
+  script:
+    - rustup component add rustfmt
+    - cargo fmt --all --check
+    - cargo test --workspace --locked

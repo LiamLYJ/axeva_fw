@@ -23,6 +23,29 @@ it does not treat an archived observation as current feedback. Fresh servo
 samples, torque, faults, voltage and temperature are recorded beneath `tmp/`,
 not as configuration fields claiming that the robot is healthy today.
 
-Historical captures, rebase transactions and per-trial validation files are
+## Policy control
+
+[`robot-calibration.json`](robot-calibration.json) contains the measured joint
+mapping and IMU calibration. Each joint's command step and tracking tolerance
+are listed by servo ID under `servo_control.joint_tuning` in
+[`config/robotd.json`](../config/robotd.json). Board control requires an entry
+for every calibrated servo ID. The shared hard tracking-error limit is in the
+same runtime file.
+
+[`board-control-bench.json`](board-control-bench.json) contains the trial
+settings and the temporary neck policy target cap used by the bench runner.
+
+The [upright](evidence/imu-body-upright.jsonl) and
+[forward-tilted](evidence/imu-body-forward.jsonl) IMU captures document the
+estimate of the IMU mounting rotation. `robot-calibration.json` records their
+repository-relative paths.
+
+`sign_reference` links to the before and after captures in
+[`evidence/joint-signs/`](evidence/joint-signs/). The right ankle's before
+capture is the full read-only policy trace used to recover its baseline
+position. These recordings support offline verification. At runtime the
+controller reads the measured calibration values from `robot-calibration.json`.
+
+Other historical captures, rebase transactions and per-trial validation files are
 archived outside the repositories. They are not runtime or unit-test dependencies.
 See [the controller guide](../docs/init-stand-switch.md) for commands and scope.

@@ -1,0 +1,21 @@
+{
+  "policy_goal_max_rad": {
+    "30": 0.5235987755982988
+  },
+  "run": {
+    "robotd": "tmp/board-control-20261124.7gGOPy/robotd-neck-cap",
+    "runtime_config": "config/robotd.json",
+    "calibration": "calibration/robot-calibration.json",
+    "onnx": "tmp/policy-shadow.4lOkv0/policy.onnx",
+    "ort_library": "tmp/policy-shadow.4lOkv0/runtime/libonnxruntime.so.1.23.2",
+    "output_dir": "tmp/board-control-20261124.7gGOPy",
+    "lock_path": "tmp/standing/stand.lock",
+    "duration_s": 20,
+    "startup_timeout_s": 8,
+    "command_period_s": 0.075,
+    "poll_interval_s": 0.01,
+    "ticks": 1600,
+    "print_every": 1,
+    "command": {"vx": 0.05, "vy": 0.0, "wz": 0.0}
+  }
+}

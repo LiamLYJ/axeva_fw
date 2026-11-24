@@ -1,39 +1,37 @@
-# HD-1910 协议与常量
+# HD-1910 protocol and constants
 
-舵机协议集中定义在 `crates/axeva-core/src/hd1910.rs`，由
-`crates/robotd/src/bin/servo-probe/` 下的 `main`、`hold`、`rebase`、
-`cycle` 和 `encoder_review` 共用。
+`crates/axeva-core/src/hd1910.rs` defines the servo protocol. The `main`, `hold`,
+`rebase`, `cycle`, and `encoder_review` modules in
+`crates/robotd/src/bin/servo-probe/` share those definitions.
 
-Rust 使用带类型的 `const` 表达 C 中通常用 `#define` 定义的地址和固定值；
-这些名称在编译时解析，不需要字符串查表或运行时配置，也不需要 `macro_rules!`。
+Rust uses typed `const` declarations for addresses and fixed values commonly
+defined with `#define` in C. The compiler resolves these names directly.
 
-## 查找定义
+## Definition reference
 
-| 命名空间 | 内容 | 示例 |
+| Namespace | Contents | Examples |
 | --- | --- | --- |
-| `reg` | 舵机绝对寄存器地址 | `TORQUE_ENABLE`、`GOAL_POSITION`、`PRESENT_POSITION` |
-| `instruction` | 协议指令码 | `READ`、`WRITE`、`REBASE_CURRENT_TO_CENTER` |
-| `torque` / `lock` / `status` | 状态值 | `DISABLED`、`LOCKED`、`MAGNETIC_ENCODER_ERROR` |
-| `position` | 编码范围及符号位 | `MIN`、`CENTER`、`MAX`、`COUNTS_PER_TURN` |
-| `verified` | 当前诊断已验证并要求匹配的固件标识、PID 基线 | `IDENTITY`、`BASELINE_PID` |
-| `config` | 配置快照的字段范围和读取分块 | `IDENTITY`、`POSITION_OFFSET`、`LOCK_INDEX` |
-| `feedback` | 连续反馈报文中的字段下标 | `POSITION`、`FAULT`、`PHASE_CURRENT` |
+| `reg` | Absolute servo register addresses | `TORQUE_ENABLE`, `GOAL_POSITION`, `PRESENT_POSITION` |
+| `instruction` | Protocol opcodes | `READ`, `WRITE`, `REBASE_CURRENT_TO_CENTER` |
+| `torque` / `lock` / `status` | Status values | `DISABLED`, `LOCKED`, `MAGNETIC_ENCODER_ERROR` |
+| `position` | Encoder range and sign bit | `MIN`, `CENTER`, `MAX`, `COUNTS_PER_TURN` |
+| `verified` | Firmware identity and baseline PID values required by the verified diagnostic path | `IDENTITY`, `BASELINE_PID` |
+| `config` | Field ranges and read boundaries for configuration snapshots | `IDENTITY`, `POSITION_OFFSET`, `LOCK_INDEX` |
+| `feedback` | Field offsets within a contiguous feedback packet | `POSITION`, `FAULT`, `PHASE_CURRENT` |
 
-`hd1910` 同时提供请求报文构造、校验和、应答帧筛选、符号数解码。
-串口打开、超时与收发仍在 `servo-probe/main.rs`；运动、卸力和
-故障复核流程仍在各功能模块中。该整理没有把 probe 接入 `ServoBus` 实物后端。
+`hd1910` also builds requests, computes checksums, filters response frames,
+and decodes signed values. `servo-probe/main.rs` handles serial I/O and timeouts.
+The motion, torque release, and fault review routines each live in their own
+modules. The probe uses its own transport outside `ServoBus`.
 
-## 地址与数组下标
+## Addresses and array indices
 
-- `reg::*` 是发到舵机上的绝对地址。例如扭矩地址是 `0x28`。
-- 配置快照读取地址 `0..39`，再追加 `0x37` 的锁字节。
-  因而 `config::LOCK_INDEX` 是数组下标 40，不能把它当作扭矩地址。
-- 连续反馈从 `feedback::START` 开始读取 `feedback::BYTES` 个字节。
-  各字段下标从绝对地址减去起始地址得到，例如当前位置的下标是 16。
-- 两字节数值按小端序解析；带符号反馈使用符号位加绝对值编码。
-  这些编码定义不代表关节机械零位或机构极限。
+- `reg::*` values are absolute addresses sent to the servo. For example, the torque register is `0x28`.
+- A configuration snapshot reads addresses `0..39` and appends the lock byte from `0x37`. `config::LOCK_INDEX` refers to array index 40 within that snapshot.
+- A contiguous feedback read starts at `feedback::START` and reads `feedback::BYTES` bytes. Each field index is its absolute address minus the feedback start address. The current position, for example, is at index 16.
+- Two-byte values are little-endian. Signed feedback uses sign-magnitude encoding. Calibrate joint zeros and mechanical limits separately.
 
-示例：
+This example checks the torque register before rebasing the encoder.
 
 ```rust
 use axeva_core::hd1910::{reg, torque};
@@ -43,20 +41,21 @@ if hold::bytes(bus, id, reg::TORQUE_ENABLE, 1)? != [torque::DISABLED] {
 }
 ```
 
-## 保持的行为与验证
+## Behavior and verification
 
-此重构只抽取和命名既有协议定义，不扩大寄存器支持范围，不改变报文、
-日志字段、读写顺序、校准规则、增益或生产保护阈值。
-`verified` 的标识是当前 HD-1910 3.46 路径的前提，不推广为其他型号通用值。
-只读探测范围沿用原来的 `candidate_*` 标签，定义地址不代表允许任意写入。
-运动时间、跟踪容差和 IMU 保护等控制策略保留在功能模块，避免混入设备寄存器表。
+The shared constants preserve the existing register coverage, packets, log
+fields, I/O order, calibration rules, gains, and production protection thresholds.
+The `verified` identity applies to the tested HD-1910 3.46 path. Read-only probe
+ranges retain their `candidate_*` labels. Write permissions depend on the
+validated operation. Motion timing, tracking tolerance, and IMU guards live in
+the control modules.
 
-现有测试中的原始字节、寄存器下标和预期报文有意保留为独立基准，
-防止实现和测试同时引用一个错误常量而一起通过。
-配置前置检查测试还逐字节破坏固件标识、ID、波特率、限位、模式和锁状态，
-确认每种情况均在校准命令发送前拒绝。
+Tests use independent raw byte sequences, register indices, and expected packets
+so a wrong implementation constant can still cause a failure. Preflight tests
+corrupt the firmware identity, ID, baud rate, limits, mode, and lock state one
+byte at a time, and verify rejection before a calibration command is sent.
 
-离线验证：
+Run the following checks offline.
 
 ```sh
 cargo fmt --all --check
@@ -65,4 +64,4 @@ cargo build -p robotd --bin servo-probe --locked --offline
 scripts/build-ax.sh --offline
 ```
 
-这些命令验证代码和构建产物，不连接舵机、不执行硬件动作。
+These checks validate the code and build outputs without connecting to servos or moving hardware.
