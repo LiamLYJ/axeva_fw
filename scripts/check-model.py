@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Compare the small Rust joint contract with the sibling simulation source; no MuJoCo needed."""
+"""Compare the firmware joint configuration with the sibling simulation source."""
 import argparse
 import ast
+import json
 import re
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -17,15 +18,11 @@ joints = {j.attrib["name"]: j for j in xml.findall(".//worldbody//joint")}
 module = ast.parse((reference / "axeva_constants.py").read_text())
 home_map = next(ast.literal_eval(n.value) for n in module.body if isinstance(n, ast.Assign)
                 and any(isinstance(t, ast.Name) and t.id == "HOME_JOINT_POS" for t in n.targets))
-source = (root / "crates/axeva-core/src/model.rs").read_text()
-
-def array(name):
-    match = re.search(r"pub const " + name + r"[^=]*=\s*(\[.*?\]);", source, re.S)
-    return ast.literal_eval(re.sub(r"//[^\n]*", "", match.group(1)))
-
-if names != array("JOINT_NAMES") or len(names) != 14:
+model = json.loads((root / "config/axeva-model.json").read_text())["joints"]
+if names != [joint["name"] for joint in model] or len(names) != 14:
     raise SystemExit("joint count/order differs from the Axeva MJCF")
-for name, actual, bounds in zip(names, array("HOME_POSITION"), array("JOINT_LIMITS"), strict=True):
+for joint in model:
+    name, actual, bounds = joint["name"], joint["home_rad"], joint["limits_rad"]
     values = [v for pattern, v in home_map.items() if re.fullmatch(pattern, name)]
     if len(values) != 1 or abs(values[0] - actual) > 1e-12:
         raise SystemExit(f"home mismatch: {name}")

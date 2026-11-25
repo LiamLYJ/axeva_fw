@@ -5,3 +5,4 @@
 *.pem
 .DS_Store
 __pycache__/
+*.onnx

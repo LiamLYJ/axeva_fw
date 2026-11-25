@@ -1,0 +1,76 @@
+{
+  "sampling": {
+    "hz": 50,
+    "max_hz": 1000,
+    "print_every": 50
+  },
+  "command": {
+    "timeout_ms": 500,
+    "max_datagrams_per_tick": 32,
+    "max_datagram_bytes": 256,
+    "speed_limits": [0.3, 0.2, 0.5]
+  },
+  "policy": {
+    "trained_hz": 50,
+    "action_scale": 1.0,
+    "intra_threads": 1,
+    "ort_library_linux": "libonnxruntime.so",
+    "ort_library_macos": "libonnxruntime.dylib"
+  },
+  "board": {
+    "calibration": "calibration/robot-calibration.json",
+    "servo_port": "/dev/ttyS1",
+    "servo_baud": 1000000,
+    "servo_timeout_ms": 4,
+    "max_servo_reply_bytes": 256,
+    "imu_bus": "/dev/i2c-0",
+    "imu": {
+      "address": 106,
+      "mount_quaternion_norm_tolerance": 0.000001,
+      "min_vector_norm": 0.000000001,
+      "sample_timeout_ms": 25,
+      "max_sample_gap_ms": 150,
+      "startup_samples": 50,
+      "startup_max_gyro_rad_s": 0.4,
+      "startup_max_gyro_deviation_rad_s": 0.12,
+      "startup_max_accel_deviation_m_s2": 0.8,
+      "gravity_accel_range_m_s2": [8.8, 10.8],
+      "gravity_filter_time_constant_s": 0.5,
+      "max_tilt_deg": 8.0,
+      "motion_accel_range_m_s2": [8.0, 12.0],
+      "motion_max_gyro_rad_s": 0.6
+    }
+  },
+  "servo_control": {
+    "joint_tuning": {
+      "10": {"max_goal_step_counts": 4, "settled_error_counts": 16},
+      "11": {"max_goal_step_counts": 4, "settled_error_counts": 16},
+      "12": {"max_goal_step_counts": 4, "settled_error_counts": 16},
+      "13": {"max_goal_step_counts": 4, "settled_error_counts": 16},
+      "14": {"max_goal_step_counts": 4, "settled_error_counts": 16},
+      "20": {"max_goal_step_counts": 4, "settled_error_counts": 16},
+      "21": {"max_goal_step_counts": 4, "settled_error_counts": 16},
+      "22": {"max_goal_step_counts": 4, "settled_error_counts": 16},
+      "23": {"max_goal_step_counts": 4, "settled_error_counts": 16},
+      "24": {"max_goal_step_counts": 4, "settled_error_counts": 16},
+      "30": {"max_goal_step_counts": 1, "settled_error_counts": 20},
+      "31": {"max_goal_step_counts": 4, "settled_error_counts": 16},
+      "32": {"max_goal_step_counts": 4, "settled_error_counts": 16},
+      "33": {"max_goal_step_counts": 4, "settled_error_counts": 16}
+    },
+    "goal_margin_counts": 4,
+    "preload_tolerance_counts": 4,
+    "arm_tracking_error_counts": 16,
+    "hard_tracking_error_counts": 32,
+    "settle_timeout_ms": 300,
+    "hold": {
+      "voltage_range_deci_v": [40, 85],
+      "max_temperature_c": 60,
+      "min_device_window_counts": 32,
+      "capture_stability_delay_ms": 100,
+      "capture_stability_counts": 4,
+      "release_attempts": 3,
+      "release_retry_delay_ms": 50
+    }
+  }
+}

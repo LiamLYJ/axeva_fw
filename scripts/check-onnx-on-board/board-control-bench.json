@@ -1,0 +1,19 @@
+{
+  "policy_goal_max_rad": {
+    "30": 0.5235987755982988
+  },
+  "run": {
+    "robotd": "bin/robotd",
+    "runtime_config": "config/robotd.json",
+    "calibration": "calibration/robot-calibration.json",
+    "onnx": "policy.onnx",
+    "output_dir": "tmp/board-control",
+    "duration_s": 20,
+    "startup_timeout_s": 8,
+    "command_period_s": 0.075,
+    "poll_interval_s": 0.01,
+    "ticks": 1600,
+    "print_every": 1,
+    "command": {"vx": 0.05, "vy": 0.0, "wz": 0.0}
+  }
+}

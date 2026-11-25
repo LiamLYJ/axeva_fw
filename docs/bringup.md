@@ -1,74 +1,84 @@
 # AX IMU + HD-1910 bring-up
 
-板端 USB 串口、Wi-Fi 和蓝牙的独立安装流程见 [AX650N 驱动安装指南](ax650n-linux-drivers.md)。
-该指南包含源码、内核匹配、安装与验证命令；本文聚焦 Rust 构建与运行。
+The [AX650N driver guide](ax650n-linux-drivers.md) covers USB serial, Wi-Fi, and
+Bluetooth installation, including sources, kernel compatibility, and verification.
+This guide covers building and running the Rust programs.
 
-## 当前工程
+## Workspace
 
-工作区包含 `crates/axeva-core` 和 `crates/robotd` 两个 Cargo package，由根目录的
-`Cargo.toml` 统一管理。`axeva-core` 提供一个库 crate；`robotd` 提供平台传输库及
-`robotd`、`imu-probe`、`servo-probe` 三个可执行 crate。库调用发生在进程内。
-`robotd` 主程序当前通过 `RobotIo` 读取 FakeIo 数据；
-`Devices<I, S>` 将独立的 `Imu` 与 `ServoBus` 实现组合起来，不要求它们共享串口。
-采样不会发位置或扭矩命令。库的写接口先检查非有限值和关节范围，再交给舵机后端。
+The root `Cargo.toml` manages two packages under `crates/`. `axeva-core` provides
+a library. `robotd` provides a platform transport library and the `robotd`,
+`imu-probe`, and `servo-probe` binaries. Library calls run in the same process.
+The `robotd --fake` mode reads FakeIo through `RobotIo`. `Devices<I, S>` combines
+independent `Imu` and `ServoBus` implementations, so they can use separate
+transports. Sampling performs reads only. The write interface checks that
+values are finite and within joint limits before handing them to the servo backend.
 
-关节模型取自相邻的 `axeva`：14 个 HD-1910，不含嘴部关节。
-顺序是 MJCF 中的 actuator 顺序；将来接策略时还要核对训练框架导出的张量顺序。
-`HOME_POSITION` 和限位都是仿真基线，尚未完成实物零位、方向、行程校准。
-`1910_m6.json` 是 BAM 动力学参数，不是串口寄存器表；其中 `sts3215` 不能作为驱动选择依据。
+The model uses 14 HD-1910 joints in MJCF actuator order from the sibling
+`axeva` repository. It excludes the mouth joint. Check the exported policy's
+tensor order against that model before use. `HOME_POSITION` and the joint
+limits are simulation references. The hardware requires its own joint-zero,
+direction, and travel calibration. `1910_m6.json` contains BAM dynamics
+parameters. Use the hardware protocol to choose a driver, since the
+`sts3215` label in that file describes the dynamics model.
 
-## Mac → AX 的构建
+## Cross-compiling from Mac to AX
 
-2026-11-02 经 SSH 确认目标板是 Ubuntu 22.04.5、aarch64、glibc 2.35。
-本项目固定采用 Linux 标准设备接口，不使用 AX 专用用户态 C 库，也不引入 AX SDK 头文件或链接路径。
-交叉编译由 Zig 提供 GNU 链接环境，构建不需要 `ax_sdk` 目录，不编译 SDK 内核或 rootfs。
-此前读取 SDK 内的 Ubuntu 镜像仅用于核对系统兼容性，SDK 不是固件的构建或运行依赖。
+An SSH check on 2026-11-02 confirmed Ubuntu 22.04.5, aarch64, and glibc 2.35 on
+the board. The firmware uses standard Linux device interfaces. Zig provides the
+GNU link environment for the cross-build. Firmware builds are independent of
+AX userspace libraries, SDK headers and linker paths, and SDK kernel and rootfs
+builds. The earlier inspection of the SDK's Ubuntu image served only to check
+system compatibility.
 
-硬件接入由 Rust 驱动实现协议，使用板上 Linux 内核暴露的标准接口：
+The Rust drivers implement the protocols over standard Linux device interfaces.
 
-- HD-1910：通过 `/dev/tty*` 串口节点和 termios 配置 UART，再收发舵机协议报文。
-- IMU：当前 QMI8658A 使用 `/dev/i2c-0` 的 i2c-dev 接口，地址默认 `0x6a`。仓内尚无 SPI 传输实现。
+- HD-1910 uses `termios` to configure the UART and exchanges servo protocol packets through `/dev/tty*`.
+- QMI8658A uses the i2c-dev interface at `/dev/i2c-0` and defaults to address `0x6a`. The current IMU transport uses I²C.
 
-这些接口以板上内核、设备树和引脚配置已正确提供设备节点为前提。
-Rust 标准库或 Rust 驱动 crate 对 Linux 系统调用、ioctl、libc 的使用属于通用系统接口；
-它们不要求 AX 专用用户态库。AX 板在这里承担标准 Linux ARM64 运行平台的角色。
+The kernel, device tree, and pin configuration must expose the required device
+nodes. The Rust standard library and driver crates use standard system calls,
+`ioctl`, and `libc`. The board acts as a standard Linux ARM64 runtime.
 
-前提：Apple Silicon Mac、Xcode Command Line Tools、`rustup`、`uv`。
+You need an Apple Silicon Mac, Xcode Command Line Tools, `rustup`, and `uv`.
 
 ```sh
 scripts/setup-mac.sh
 scripts/build-ax.sh
-# 依赖已缓存后可离线重建：
+# Rebuild offline once the dependencies are cached.
 scripts/build-ax.sh --offline
 ```
 
-工具版本由 `rust-toolchain.toml` 和 `scripts/requirements-build.txt` 固定。
-Zig 和 cargo-zigbuild 放在项目 `.tools/ax-build/`，临时文件及缓存放在项目 `tmp/`。
-`build-ax.sh` 会检查产物为 Linux ARM64 ELF、正确动态加载器、glibc 需求不超过 2.35。
-构建末尾自动调用 `scripts/verify-ax.py`，只解析 ELF 文件，列出动态库依赖，
-检查 AArch64、`/lib/ld-linux-aarch64.so.1` 和 GLIBC 上限。它不会执行 ARM 程序，
-也不验证板端动态库是否齐全或硬件是否正常。
+`rust-toolchain.toml` and `scripts/requirements-build.txt` pin the tools.
+Zig and cargo-zigbuild live under `.tools/ax-build/`. Temporary files and caches
+go under `tmp/`. `build-ax.sh` checks for Linux ARM64 ELF binaries, the expected
+dynamic loader, and glibc requirements of 2.35 or earlier. At the end of the build,
+`scripts/verify-ax.py` lists shared-library dependencies and checks AArch64,
+`/lib/ld-linux-aarch64.so.1`, and the GLIBC version ceiling. This check covers
+ELF metadata. Board runtime libraries and hardware require separate verification.
 
-三个产物统一位于 `target/aarch64-unknown-linux-gnu/release/`：
-`robotd`、`imu-probe`、`servo-probe`。
+The `robotd`, `imu-probe`, and `servo-probe` binaries all go to
+`target/aarch64-unknown-linux-gnu/release/`.
 
 <a id="probe-deployment"></a>
 
-## 独立 probe 与姿态入口部署
+## Deploying the standalone probes and pose commands
 
-先将本仓以相同布局放到板端 `/root/axeva_fw/`，确保脚本和 `calibration/` 来自同一版本。
-`init_stand_switch.py` 默认读取项目 `bin/` 中的 `servo-probe` 和 `imu-probe`；
-`servo-status-audit.py` 也固定使用该位置。更新前先停止姿态控制并确认舵机卸力。
+Copy the repository layout to `/root/axeva_fw/` on the board. Keep the scripts
+and `calibration/` from the same version. By default, `init_stand_switch.py` uses
+`servo-probe` and `imu-probe` from `bin/`. `servo-status-audit.py` uses that
+location as well. Stop pose control and verify that servo torque is off before updating.
 
-在 Mac 仓库根目录运行：
+Run this command from the repository root on the Mac.
 
 ```sh
 scripts/deploy-probes.sh root@BOARD_IP
 ```
 
-此脚本只将三个二进制和 `SHA256SUMS` 上传到板端新的
-`/root/axeva_fw/tmp/deploy-probes.*` 目录，打印路径并校验；不启动程序或更新 `bin/`。
-在 AX 上把下面的 `REPLACE_WITH_PRINTED_NAME` 替换为脚本输出的实际目录名，再执行：
+This script uploads three binaries and `SHA256SUMS` to a new staging directory
+under `/root/axeva_fw/tmp/deploy-probes.*`, verifies the files, and prints the path.
+It leaves startup and installation into `bin/` to the operator. On AX, replace
+`REPLACE_WITH_PRINTED_NAME` with the printed directory name and run the following.
 
 ```sh
 cd /root/axeva_fw
@@ -79,51 +89,184 @@ install -m0755 "$probe_stage/servo-probe" "$probe_stage/imu-probe" bin/
 python3 scripts/init_stand_switch.py --target cycle --speed 16 --check
 ```
 
-这是预检，不执行姿态动作；IMU 采样会配置易失性采样寄存器，舵机仅被读取。
-回放和保持命令见[init/stand 指南](init-stand-switch.md)。
-单独使用 `init_stand_switch.py --binary-dir <目录>` 可改用暂存目录里的两个 probe，
-但不会改变脚本所加载的标定文件位置。
+This is a preflight check. IMU sampling configures volatile sampling registers,
+and the servo operation is read-only. See the [init/stand guide](init-stand-switch.md)
+for replay and hold commands. Use `init_stand_switch.py --binary-dir <directory>`
+to use the two probes from a staging directory. The script still reads calibration
+files from the standard location.
 
 
-## 板上运行
+## Running on the board
 
 ```sh
-./robotd --fake --ticks 100 --print-every 50
+cd /root/axeva_fw
+./bin/robotd --fake --ticks 100 --print-every 50
 ```
 
-每条 JSON 包含 tick、经过时间、14 个关节的位置和 IMU 读数。FakeIo 的角速度为零、
-加速度为 `[0, 0, 9.81]` m/s²、四元数为 `[1, 0, 0, 0]`；它不是实物测量或动力学仿真。
-速度、电流未测量时输出 null。`--hz` 默认 50，范围 1–1000；`--ticks` 省略时持续运行。
-这是普通 Linux 软实时采样，stdout 变慢也可能影响周期，尚不保证实时运动控制时序。
+Each JSON record contains the tick, elapsed time, 14 joint positions, and IMU
+readings. FakeIo supplies zero angular velocity, acceleration `[0, 0, 9.81]` m/s²,
+and quaternion `[1, 0, 0, 0]` as fixed test data. Unmeasured velocity and current
+appear as `null`. `--hz` defaults to 50 and accepts 1–1000. Omit `--ticks` to
+sample continuously. Sampling uses standard Linux scheduling, and slow stdout
+can shift the timing.
 
-### systemd 服务
+### Offline ONNX control loop
 
-`crates/robotd/systemd/robotd.service` 把 robotd 注册为系统服务，ExecStart 固定 `--fake`；
-实物驱动接入后需同步更新这一行。服务只启动采样循环，不带任何扭矩/位置命令，
-启动进程不会让关节动作。
+Run from the repository root with an Axeva biped policy and a CPU ONNX Runtime
+1.23.x shared library built for the same architecture.
 
-Mac 上一键构建并推送（板上以 root 走 SSH；将 `BOARD_IP` 替换为实际地址）：
+```sh
+mkdir -p tmp
+./target/debug/robotd --fake --onnx path/to/axeva.onnx \
+  --ort-library path/to/libonnxruntime.dylib --command-socket tmp/robotd.sock
+# On AX, use the corresponding ARM64 robotd and libonnxruntime.so.
+```
+
+Send a velocity command from the same directory in another terminal.
+
+```sh
+python3 -c 'import socket; s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM); s.sendto(b"{\"vx\":0.1,\"vy\":0,\"wz\":0}", "tmp/robotd.sock")'
+```
+
+Refresh motion commands at intervals shorter than 500 ms. Commands use
+body-frame velocities with limits of ±0.3 m/s, ±0.2 m/s, and ±0.5 rad/s,
+respectively. The command is zero on startup and after a timeout. Every 20 ms,
+the loop reads FakeIo, computes `actions[1,14]` from `obs[1,51]`, and writes the
+joint angle targets back to FakeIo. The `control` object reports the command,
+actions, targets, and timing. Use `--ticks N --print-every 1` to reproduce
+individual ticks. After a forced stop, use a different socket filename when restarting.
+
+FakeIo supplies simulated model angles and body-frame IMU values directly.
+
+### 14-axis hardware control
+
+Run from the firmware directory on AX with a calibration measured on the robot
+and exclusive access to the servo UART.
+For the first test, support the body and provide clearance throughout the joint
+travel. `--board-control` requires a valid ONNX policy and a command socket.
+On receipt of the first valid nonzero velocity command, it validates a policy
+output, reads and preloads the current positions, enables torque, and then
+sends all 14 position targets on each tick.
+
+By default, `robotd` reads the HD-1910 servos on `/dev/ttyS1` and samples the
+QMI8658A on `/dev/i2c-0`. Start with the servos healthy and torque off. Keep
+the robot still while the controller measures the stationary gyro bias.
+
+    mkdir -p tmp
+    ./bin/robotd --board-control \
+      --config config/robotd.json \
+      --onnx policy.onnx --ort-library /path/to/libonnxruntime.so.1.23.2 \
+      --calibration /path/to/measured-calibration.json \
+      --command-socket tmp/robotd.sock --ticks 1000
+
+The socket uses the JSON format above. Refresh valid commands within 500 ms
+during control. `--ticks` is optional. On a command timeout, servo I/O failure,
+tracking error, IMU guard trip, or stop signal, the controller requests torque
+release and reads back the torque state. If a bus fault prevents confirmation,
+the program reports the affected servo IDs.
+
+The calibration must set `status` to `calibrated` and
+`joint_zero_reference.signs_measured` to `true`, and provide measured
+`safe_range_rad` and `offset_bytes` for all 14 axes. The controller verifies
+the servo offset registers and checks feedback against measured travel limits.
+It clamps policy targets to the intersection of the simulated and measured
+ranges, then approaches them in steps. `servo_control.joint_tuning` in
+`config/robotd.json` provides `max_goal_step_counts` and `settled_error_counts`
+for each calibrated servo ID. ID 30 uses 1 and 20, respectively. The other axes use
+4 and 16. Each axis uses its own step limit. Its settled-error tolerance must
+be smaller than `servo_control.hard_tracking_error_counts`. The measured travel
+must map to a continuous encoder interval within 0–4095.
+
+`config/robotd.json` sets the loop rate, logging interval, command limits, serial
+and IMU parameters, and control guards. Board control reads these settings.
+Pass `--config` to select a different file. Existing CLI options take precedence
+for the values they set. The build generates model constants from the joint order,
+reference angles, and simulation limits in `config/axeva-model.json`.
+
+### On-board ONNX bench test
+
+The test uses these files under `/root/axeva_fw` on the board.
+
+- The matching ARM64 binary at `bin/robotd`. Install the verified
+  `"$probe_stage/robotd"` into `bin/` alongside the probes. See
+  [probe deployment](#probe-deployment).
+- The trained model as `policy.onnx`, with input `obs[1,51]` and output
+  `actions[1,14]`. Supply it separately because Git ignores `*.onnx` files.
+- The matching [runtime config](../config/robotd.json), the robot's
+  [measured calibration](../calibration/robot-calibration.json), and both files
+  from [`scripts/check-onnx-on-board/`](../scripts/check-onnx-on-board/).
+- The ARM64 CPU ONNX Runtime shared library. The board's tested layout uses
+  `lib/libonnxruntime.so.1.23.2` with `bin/libonnxruntime.so` linked to it.
+
+The launcher passes a library path when `run.ort_library` is set in
+[`board-control-bench.json`](../scripts/check-onnx-on-board/board-control-bench.json).
+Otherwise, `robotd` checks `ORT_DYLIB_PATH` and then the
+`policy.ort_library_linux` setting in the runtime config.
+
+Support the robot with both feet clear and leave room for the joints and
+wire harness to move. Give the test exclusive access to the servo UART. Run
+the launcher in the foreground on AX.
+
+```sh
+bash /root/axeva_fw/scripts/check-onnx-on-board/run-board-control.sh
+```
+
+The launcher sends `{"vx": 0.05, "vy": 0.0, "wz": 0.0}` over a per-run Unix
+datagram socket with a default refresh interval of 75 ms. It applies a +30° policy target cap
+for neck servo ID 30 and starts the 20-second timer after the first complete
+14-axis write. The default startup timeout is 8 seconds. Pass a bench JSON
+path as the first argument to select a different test configuration. Relative
+paths resolve from the firmware directory.
+
+Press Ctrl-C to request an early stop. The launcher reports an incomplete
+trial or a controller error with a nonzero exit code. By default, each run
+writes files with a `manual-<timestamp>` prefix under `tmp/board-control/`.
+
+- `.jsonl` contains one JSON record per logged tick. A non-null
+  `control.write_us` marks a completed target write to all 14 axes.
+- `.err` contains startup and error diagnostics. Read it first if the JSONL
+  file is empty. After an armed run, look for `board_control_released` with
+  `torque_off_confirmed: true`.
+- `.calibration.json` is the effective calibration for the run, including the
+  bench target cap.
+
+The supported AX650N test on 2026-11-25 recorded 997 complete 14-axis writes
+over 20.02 s, about 49.75 Hz. Independent readback confirmed torque off on all
+14 axes after the run. Thirteen axes moved 42–371 encoder counts, and left
+ankle ID 14 moved 1 count.
+
+### systemd service
+
+`crates/robotd/systemd/robotd.service` starts the sampling loop with `--fake`
+at boot. Use the [bench launcher](#on-board-onnx-bench-test) to run the supported
+motion test.
+
+To build and deploy from Mac over SSH as root, replace `BOARD_IP` with the
+board's actual address.
 
 ```sh
 scripts/deploy-ax.sh root@BOARD_IP
 ```
 
-或手动分步：`scripts/build-ax.sh` 后把产物
-`target/aarch64-unknown-linux-gnu/release/robotd` 和
-`crates/robotd/systemd/robotd.service` 传到板上，再以 root 执行
-`scripts/install-service.sh <binary> <unit>`。安装脚本会写入
-`/usr/local/bin/robotd` 和 `/etc/systemd/system/robotd.service`，并
-`systemctl enable --now robotd.service`（开机自启）。日常管理：
+For a manual deployment, run `scripts/build-ax.sh`, then copy
+`target/aarch64-unknown-linux-gnu/release/robotd` and
+`crates/robotd/systemd/robotd.service` to the board. Run
+`scripts/install-service.sh <binary> <unit>` as root. The script installs
+`/usr/local/bin/robotd` and `/etc/systemd/system/robotd.service` and runs
+`systemctl enable --now robotd.service` to start the service and enable it
+at boot. Use these commands for routine administration.
 
 ```sh
-systemctl status robotd        # 状态
-systemctl restart robotd       # 重新安装二进制后重启
-journalctl -u robotd -f        # 采样 JSON 日志（每条记录都会 flush）
+systemctl status robotd        # Check the service status
+systemctl restart robotd       # Restart after reinstalling the binary
+journalctl -u robotd -f        # Follow JSON samples, flushed per record
 ```
 
-服务以 root 运行（实物驱动要访问串口/i2c/spi 设备节点），确定具体设备后再收紧到专用用户。
+The service runs as root to allow access to hardware serial, I²C, and SPI
+devices. Use a dedicated account with the required permissions once the device
+requirements are known.
 
-## 开发验证
+## Development checks
 
 ```sh
 cargo fmt --all --check
@@ -131,21 +274,28 @@ cargo test --workspace --locked
 python3 scripts/check-model.py
 ```
 
-Rust 单元测试在开发机上验证数学/接口，不连接硬件；交付程序仍由 AX 交叉构建脚本产生。
-`check-model.py` 直接对照相邻 axeva 的 XML/Python 常量与 `crates/axeva-core/src/model.rs`，
-不加载 MuJoCo 或训练依赖。可用 `--reference-root <路径>` 指定仿真仓。
-`docs/model-source.json` 是导入时的模型来源记录，脚本没有读取它来选择运行文件；
-其中历史硬件空值不代表当前尚未接入 IMU 或舵机。
+Rust unit tests check the math and interfaces on the development machine
+without connecting to hardware. Use the AX cross-build script for deployment
+binaries. `check-model.py` compares the sibling Axeva XML and Python constants
+with the firmware model without loading MuJoCo or training dependencies. Pass
+`--reference-root <path>` to select the simulation repository.
+`docs/model-source.json` records the model's import provenance. The script
+selects the source files independently of it. Reported historical hardware
+fields describe the import rather than current device availability.
 
-## 实物接口与模型边界
+## Hardware interfaces and model boundaries
 
-独立 `imu-probe` 已在 AX 通过 Linux I²C 读取 QMI8658A；`servo-probe` 已通过
-USB–UART 和经电平转换的原生 UART1 读取 15 只 HD-1910，并在支撑条件下执行示教回放。
-其寄存器和协议实现已存在，剩余工作是将实物传输和单位转换统一接入
-`Imu` / `ServoBus` / `RobotIo`；当前主程序 `robotd --fake` 尚未使用这些实物路径。
+The standalone `imu-probe` has read the QMI8658A over Linux I²C on AX.
+`servo-probe` has read 15 HD-1910 servos over USB–UART and level-shifted native
+UART1, and replayed taught poses with the robot supported. The standalone
+probes handle their own hardware transport and conversions. `robotd --fake`
+uses FakeIo.
 
-`calibration/init.json` 与 `stand.json` 保存的是编码器计数及预期偏移，部分关节已做
-坐标重编号。这不等于建立了模型弧度与实物零位/方向的映射，也不等于标定了机械极限。
-IMU 当前输出传感器轴下的数据；安装旋转、融合姿态、策略及自主平衡仍未接入。
-硬件接线与历史验证见[AX650N 指南](ax650n-hardware.md)，
-当前受支撑回放及其限制见[init/stand 指南](init-stand-switch.md)。
+`calibration/init.json` and `stand.json` store encoder counts and expected
+offsets. Some joints have had their encoder coordinates rebased. Mapping those
+counts to model radians requires separate zero and direction calibration, and
+mechanical limits require separate measurements. Standalone IMU readings are
+reported in sensor axes. Board control uses the mounting rotation and fused
+gravity estimate. See the
+[AX650N guide](ax650n-hardware.md) for wiring and historical verification, and
+the [init/stand guide](init-stand-switch.md) for supported replay and its limits.

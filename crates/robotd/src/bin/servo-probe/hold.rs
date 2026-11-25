@@ -1,14 +1,47 @@
 //! Bounded raw-position hold for the already verified HD-1910 single-turn path.
 //! This deliberately does not interpret wrapped/signed positions or simulation angles.
 use axeva_core::hd1910::{self as servo, feedback, position, reg, sign_magnitude, status, torque};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     error::Error,
+    num::NonZeroUsize,
+    sync::OnceLock,
     thread,
     time::{Duration, Instant},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HoldSettings {
+    pub voltage_range_deci_v: [u8; 2],
+    pub max_temperature_c: u8,
+    pub min_device_window_counts: u16,
+    pub capture_stability_delay_ms: u64,
+    pub capture_stability_counts: u16,
+    pub release_attempts: NonZeroUsize,
+    pub release_retry_delay_ms: u64,
+}
+
+fn packaged_hold_settings() -> &'static HoldSettings {
+    #[derive(Deserialize)]
+    struct Config {
+        servo_control: ServoControl,
+    }
+    #[derive(Deserialize)]
+    struct ServoControl {
+        hold: HoldSettings,
+    }
+    static SETTINGS: OnceLock<HoldSettings> = OnceLock::new();
+    SETTINGS.get_or_init(|| {
+        serde_json::from_str::<Config>(include_str!("../../../../../config/robotd.json"))
+            .expect("invalid packaged servo hold settings")
+            .servo_control
+            .hold
+    })
+}
 
 pub trait Bus {
     fn read(&mut self, id: u8, register: u8, count: u8) -> Result<Vec<u8>>;
@@ -50,12 +83,18 @@ pub(super) fn word(bus: &mut impl Bus, id: u8, reg: u8) -> Result<u16> {
     let v = bytes(bus, id, reg, servo::WORD_BYTES)?;
     Ok(u16::from_le_bytes([v[0], v[1]]))
 }
-fn validate_environment(id: u8, fault: u8, voltage: u8, temp: u8) -> Result<(u8, u8)> {
+fn validate_environment(
+    id: u8,
+    fault: u8,
+    voltage: u8,
+    temp: u8,
+    settings: &HoldSettings,
+) -> Result<(u8, u8)> {
     if fault != status::OK {
         return Err(format!("ID {id}: fault 0x{fault:02x}").into());
     }
-    // Operator accepted 8.5 V telemetry; this does not change the nominal 8.4 V supply.
-    if !(40..=85).contains(&voltage) || temp > 60 {
+    let [min_voltage, max_voltage] = settings.voltage_range_deci_v;
+    if !(min_voltage..=max_voltage).contains(&voltage) || temp > settings.max_temperature_c {
         return Err(
             format!("ID {id}: voltage/temperature rejected: {voltage} dV, {temp} C").into(),
         );
@@ -63,9 +102,17 @@ fn validate_environment(id: u8, fault: u8, voltage: u8, temp: u8) -> Result<(u8,
     Ok((voltage, temp))
 }
 pub(super) fn check_environment(bus: &mut impl Bus, id: u8) -> Result<(u8, u8)> {
+    check_environment_with_settings(bus, id, packaged_hold_settings())
+}
+
+pub(super) fn check_environment_with_settings(
+    bus: &mut impl Bus,
+    id: u8,
+    settings: &HoldSettings,
+) -> Result<(u8, u8)> {
     let fault = bytes(bus, id, reg::FAULT, 1)?[0];
     let env = bytes(bus, id, reg::VOLTAGE, servo::ENVIRONMENT_BYTES)?;
-    validate_environment(id, fault, env[0], env[1])
+    validate_environment(id, fault, env[0], env[1], settings)
 }
 fn validate_position(target: Target, current: u16, tolerance: u16) -> Result<u16> {
     if current < target.min || current > target.max || current.abs_diff(target.position) > tolerance
@@ -107,6 +154,15 @@ pub(super) fn runtime_feedback(
     bus.feedback(target, tolerance)
 }
 pub(super) fn decode_feedback(r: &[u8], target: Target, tolerance: u16) -> Result<Feedback> {
+    decode_feedback_with_settings(r, target, tolerance, packaged_hold_settings())
+}
+
+pub(super) fn decode_feedback_with_settings(
+    r: &[u8],
+    target: Target,
+    tolerance: u16,
+    settings: &HoldSettings,
+) -> Result<Feedback> {
     if r.len() != usize::from(feedback::BYTES) {
         return Err(format!("ID {}: short feedback read", target.id).into());
     }
@@ -115,6 +171,7 @@ pub(super) fn decode_feedback(r: &[u8], target: Target, tolerance: u16) -> Resul
         r[feedback::FAULT],
         r[feedback::VOLTAGE],
         r[feedback::TEMPERATURE],
+        settings,
     )?;
     if r[feedback::TORQUE] != torque::ENABLED {
         return Err(format!("ID {}: torque unexpectedly off", target.id).into());
@@ -156,12 +213,21 @@ pub(super) fn check_stop(stop: &impl Fn() -> bool) -> Result<()> {
 /// IDs in bounded rounds so a short bus outage cannot strand the first IDs.
 /// An ACK loss is ambiguous: only an independent torque-state read confirms off.
 pub fn release(bus: &mut impl Bus, ids: &[u8]) -> Result<()> {
+    release_with_settings(bus, ids, packaged_hold_settings())
+}
+
+pub(super) fn release_with_settings(
+    bus: &mut impl Bus,
+    ids: &[u8],
+    settings: &HoldSettings,
+) -> Result<()> {
     validate_ids(ids)?;
     let mut pending: Vec<u8> = ids.iter().rev().copied().collect();
     let mut details = Vec::new();
-    for round in 0..3 {
+    let attempts = settings.release_attempts.get();
+    for round in 0..attempts {
         if round > 0 {
-            thread::sleep(Duration::from_millis(50));
+            thread::sleep(Duration::from_millis(settings.release_retry_delay_ms));
         }
         details.clear();
         pending.retain(|&id| {
@@ -185,13 +251,22 @@ pub fn release(bus: &mut impl Bus, ids: &[u8]) -> Result<()> {
             return Ok(());
         }
     }
-    Err(format!("TORQUE OFF NOT CONFIRMED for IDs {pending:?} after 3 rounds: {}; support robot and switch off servo supply", details.join("; ")).into())
+    Err(format!("TORQUE OFF NOT CONFIRMED for IDs {pending:?} after {attempts} rounds: {}; support robot and switch off servo supply", details.join("; ")).into())
 }
 
 pub(super) fn capture(
     bus: &mut impl Bus,
     ids: &[u8],
     stop: &impl Fn() -> bool,
+) -> Result<Vec<Target>> {
+    capture_with_settings(bus, ids, stop, packaged_hold_settings())
+}
+
+pub(super) fn capture_with_settings(
+    bus: &mut impl Bus,
+    ids: &[u8],
+    stop: &impl Fn() -> bool,
+    settings: &HoldSettings,
 ) -> Result<Vec<Target>> {
     validate_ids(ids)?;
     let mut targets = Vec::new();
@@ -207,14 +282,14 @@ pub(super) fn capture(
         if bytes(bus, id, reg::TORQUE_ENABLE, 1)? != [torque::DISABLED] {
             return Err(format!("ID {id}: torque must initially be off").into());
         }
-        check_environment(bus, id)?;
+        check_environment_with_settings(bus, id, settings)?;
         let limits = bytes(bus, id, reg::MIN_POSITION, servo::POSITION_LIMITS_BYTES)?;
         let min = u16::from_le_bytes([limits[0], limits[1]]);
         let max = u16::from_le_bytes([limits[2], limits[3]]);
         let position = word(bus, id, reg::PRESENT_POSITION)?;
         if min >= max
             || max > position::MAX
-            || max <= min.saturating_add(32)
+            || max <= min.saturating_add(settings.min_device_window_counts)
             || position < min
             || position > max
         {
@@ -229,11 +304,11 @@ pub(super) fn capture(
             max,
         });
     }
-    thread::sleep(Duration::from_millis(100));
+    thread::sleep(Duration::from_millis(settings.capture_stability_delay_ms));
     // Two all-ID snapshots must agree before any target write.
     for target in &mut targets {
         check_stop(stop)?;
-        target.position = near_target(bus, *target, 4)?;
+        target.position = near_target(bus, *target, settings.capture_stability_counts)?;
     }
     Ok(targets)
 }

@@ -1,35 +1,47 @@
-# Mac → XGO-Duck V1.1 → 单只 HD-1910-C001
+# Mac to a single HD-1910-C001 via XGO-Duck V1.1
 
-## 接线与实物条件
+## Wiring and hardware requirements
 
-- Mac 串口为 WCH USB–UART 的 `/dev/cu.wchusbserial1310`；每次使用前核对实际设备名。
-- 适配器 TX → 扩展板 H4-2 (`TX0`)，RX ← H4-1 (`RX0`)，GND 共地。扩展板带 UART 与单线舵机总线的收发切换电路，适配器 TX/RX 不短接。
-- 单只舵机初次接入时先只读确认 ID；更改接线前断电。动作测试需要明确活动空间。
-- 既有测试采用 8.4 V 舵机供电、3.3 V UART、1,000,000 baud、8N1。示例 ID 1 需替换为实际 ID。
+- The WCH USB–UART adapter appeared on the Mac as `/dev/cu.wchusbserial1310`. Check the device name before each use.
+- Connect adapter TX to expansion board H4-2 (`TX0`), adapter RX to H4-1 (`RX0`), and connect the grounds. Keep the adapter's TX and RX separate. The expansion board handles transmit and receive switching for the single-wire servo bus.
+- When connecting a servo for the first time, verify its ID with a read-only command. Power off before rewiring and check that the servo can move freely before testing motion.
+- The recorded test used an 8.4 V servo supply, 3.3 V UART, 1,000,000 baud, and 8N1. Replace example ID `1` with the actual ID.
 
-## 命令
+## Commands
 
-在仓库根目录执行：
+Run these commands from the repository root.
 
 ```sh
 cargo run --locked -p robotd --bin servo-probe -- --dry-run --inspect --id 1
 cargo run --locked -p robotd --bin servo-probe -- \
   --port /dev/cu.wchusbserial1310 --id 1 --timeout-ms 300 --read-position --inspect
-# 下面一条会让舵机实际转动；仅在需要小幅动作时执行：
+# The next command moves the servo. Use it only when a small movement is needed.
 cargo run --locked -p robotd --bin servo-probe -- \
   --port /dev/cu.wchusbserial1310 --id 1 --timeout-ms 300 --nudge-steps 8
 ```
 
-默认及 `--inspect` 均只读；`--dry-run` 不打开串口。`--nudge-steps N` 必须显式指定，范围 1–50。它先读模式、扭矩、限位、故障、电压、温度与两次位置，确认位置稳定；在扭矩关闭时把目标预置为当前位置，回读确认后开扭矩，朝 2048 的方向移动 N 个计数并轮询位置，最后关扭矩且回读确认。只写 0x2A 的两个目标位置字节，以保留该电机原有的目标电流与速度字段。进程正常退出的清理路径也尝试关扭矩；意外断电或进程被强制终止不在此保证范围内。
+The default operation and `--inspect` are read-only. `--dry-run` skips opening
+the serial port. Pass `--nudge-steps N` explicitly with a value from 1 to 50.
+The probe first reads mode, torque, limits, faults, voltage, temperature, and
+position twice to verify stability. With torque off, it preloads the current
+position as the target. It reads back the target, enables torque, moves `N`
+counts toward 2048, and polls the position. It then disables torque and reads
+back the torque state. It writes only the two target-position bytes at `0x2A`
+to preserve the servo's target-current and speed fields. Normal process cleanup
+also attempts to disable torque. A power loss or forced process termination
+can interrupt that cleanup.
 
-本页聚焦 PC 上的单电机诊断；同一个 `servo-probe` 还提供 AX 上的多关节受保护动作。
-`robotd --fake` 未接实物舵机，启动该服务不会触发动作。已保存的编码器示教位姿和
-部分关节的坐标重编号，不等于完成模型零位、方向和机构行程标定；设备数值范围不能代替机构限位。
+This page covers single-servo diagnostics on a PC. The same `servo-probe` also
+supports guarded multi-joint motion on AX. `robotd --fake` uses simulated servos,
+so starting that service causes no physical motion. Saved encoder poses and
+joint coordinate rebasing are separate from model zero, direction, and travel
+calibration. Use the mechanism's verified limits to constrain motion.
 
 
-## 全机接入
+## Connecting the full robot
 
-现有分组为 P1:10–14、P2:20–24、P3:30–34；三个口共享总线。
-未改号的同 ID 舵机不能同时接入改号。先单只或逐只增量接入，验证读回后再继续。
-ID 30/31 属于颈部，34 为不参与全身动作的嘴部。完整姿态回放在 AX 上使用
-[统一入口](init-stand-switch.md)，不是默认的 PC 探测操作。
+The current groups are P1 (IDs 10–14), P2 (20–24), and P3 (30–34). All three
+ports share a bus. Assign IDs with one unassigned servo connected at a time.
+When adding servos incrementally, verify each readback before continuing.
+IDs 30 and 31 are the neck joints. Mouth servo ID 34 is excluded from whole-body
+motion. For full pose replay on AX, use the [pose command](init-stand-switch.md).

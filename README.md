@@ -1,86 +1,111 @@
 # axeva_fw
 
-Axeva AX650N 固件，采用标准 Linux UART/termios、I²C 和 Rust 接口，
-不链接 AX 专用用户态 C 库。与相邻 `../axeva` 仿真仓共享 14 关节模型约定。
+Axeva AX650N firmware uses standard Linux UART/termios, I²C, and Rust interfaces
+without linking AX-specific userspace C libraries. It shares a 14-joint model
+contract with the sibling `../axeva` simulation repository.
 
-## 工程分层
+## Project layout
 
-| 目录 | 职责 |
+| Directory | Responsibility |
 | --- | --- |
-| [`crates/axeva-core/`](crates/axeva-core/) | 可复用的数据类型、IMU/ServoBus 接口、FakeIo、QMI8658A 寄存器逻辑和 HD-1910 报文协议 |
-| [`crates/robotd/`](crates/robotd/) | Linux I²C、串口收发、采样入口、独立探测程序及受保护动作流程 |
-| [`drivers/ax650n/`](drivers/ax650n/) | Linux USB 驱动源码、来源锁和设备规则；独立于 Cargo 构建 |
-| [`boards/ax650n/`](boards/ax650n/) | 板级设备树片段，例如 UART1 使能 |
-| [`scripts/`](scripts/) | Mac 环境配置、构建部署、模型检查、板端诊断及姿态入口 |
-| [`calibration/`](calibration/) | `init.json`、`stand.json` 两份完整示教位姿及预期坐标偏移 |
-| [`docs/`](docs/) | 接线、安装、协议和操作指南 |
+| [`crates/axeva-core/`](crates/axeva-core/) | Shared data types, `Imu` and `ServoBus` interfaces, FakeIo, QMI8658A register handling, and the HD-1910 protocol |
+| [`crates/robotd/`](crates/robotd/) | Linux I²C and serial I/O, sampling, standalone probes, and guarded motion |
+| [`drivers/ax650n/`](drivers/ax650n/) | Linux USB driver sources, pinned source manifests, and device rules, maintained separately from the Cargo build |
+| [`boards/ax650n/`](boards/ax650n/) | Board-specific device tree fragments, including UART1 enablement |
+| [`scripts/`](scripts/) | Mac setup, build and deployment, model checks, on-board diagnostics and bench tests, and pose commands |
+| [`config/`](config/) | Global and per-joint `robotd` settings, plus the Axeva model contract |
+| [`calibration/`](calibration/) | Hardware calibration and taught poses |
+| [`docs/`](docs/) | Wiring, installation, protocol, and operation guides |
 
-`robotd` 包依赖 `axeva-core`，通过同一进程内的函数调用复用它。
-Rust 通过 Linux 设备接口使用已安装的驱动，不直接编译或链接 `drivers/` 中的源码。
-原生 UART1 使用系统 UART 控制器驱动；CH341 仅供对应的 USB–UART 适配器使用。
+`robotd` depends on `axeva-core` and calls it in the same process. Rust accesses
+installed drivers through Linux device interfaces. The Cargo build excludes the
+sources under `drivers/`. Native UART1 uses the system UART controller driver.
+CH341 serves the corresponding USB–UART adapter.
 
-根目录的 `Cargo.toml` 和 `Cargo.lock` 统一管理工作区与依赖。
-以下命令均从仓库根目录执行，构建产物输出到根目录的 `target/`。
+The root `Cargo.toml` and `Cargo.lock` manage the workspace and its dependencies.
+Run the following commands from the repository root. Build outputs go to `target/`.
 
-## 构建与检查
+## Build and checks
 
-前提：Apple Silicon Mac、Xcode Command Line Tools、`rustup`、`uv`。
-首次构建需要获取依赖；`--offline` 用于依赖已缓存后的重建。
+You need an Apple Silicon Mac, Xcode Command Line Tools, `rustup`, and `uv`.
+The first build downloads dependencies. Use `--offline` once they are cached.
 
 ```sh
 scripts/setup-mac.sh
 scripts/build-ax.sh
-# 后续可离线重建：scripts/build-ax.sh --offline
+# Rebuild offline once the dependencies are cached: scripts/build-ax.sh --offline
 python3 -m unittest discover -s scripts/tests
 cargo test --workspace --locked --offline
 cargo fmt --all --check
 python3 scripts/check-model.py
 ```
 
-`check-model.py` 默认需要相邻的 `../axeva` 仓库，也可传 `--reference-root` 指定位置。
-ARM64 产物位于 `target/aarch64-unknown-linux-gnu/release/`：
+`check-model.py` uses the sibling `../axeva` repository by default. Pass
+`--reference-root` to use another location. ARM64 binaries go to
+`target/aarch64-unknown-linux-gnu/release/`.
 
-| 程序 | 当前用途 |
+| Program | Purpose |
 | --- | --- |
-| `robotd` | `--fake` 采样循环；实物后端尚未统一接入主程序 |
-| `imu-probe` | Linux QMI8658A 身份检查、配置和采样 |
-| `servo-probe` | HD-1910 串口探测、诊断、受保护动作与保持 |
+| `robotd` | Offline control with `--fake` and 14-axis hardware control with `--board-control` |
+| `imu-probe` | QMI8658A identification, configuration, and sampling on Linux |
+| `servo-probe` | HD-1910 serial probing, diagnostics, guarded motion, and position holding |
 
-[`verify-ax.py`](scripts/verify-ax.py) 在构建末尾自动检查三个产物的 AArch64 ELF、
-加载器和 GLIBC 版本要求；它不连接开发板。Rust 构建不需要 AX SDK；
-[`prepare-ax-uart1.py`](scripts/prepare-ax-uart1.py) 是独立的离线 DTB 准备工具，
-使用匹配 SDK 的编译和签名工具，本身不刷写或重启板子。
+At the end of the build, [`verify-ax.py`](scripts/verify-ax.py) checks all three
+binaries for the AArch64 ELF format, dynamic loader, and GLIBC version requirements
+locally. Rust builds are independent of the AX SDK.
+[`prepare-ax-uart1.py`](scripts/prepare-ax-uart1.py) prepares DTB images offline
+using the matching SDK compiler and signing tools. Flashing and rebooting are
+separate operations.
 
-## 板端部署与姿态回放
+## Board deployment and pose replay
 
-`scripts/deploy-probes.sh root@BOARD_IP` 构建并上传三个二进制到板端
-`/root/axeva_fw/tmp/deploy-probes.*`，校验哈希并打印目录，不自动安装到 `bin/`。
-姿态入口默认需要 `/root/axeva_fw/bin/` 下的两个 probe、同版本脚本和两份标定 JSON；
-具体复制步骤见[部署说明](docs/bringup.md#probe-deployment)。
-`scripts/deploy-ax.sh` 则是单独的 FakeIo systemd 服务安装流程。
+`scripts/deploy-probes.sh root@BOARD_IP` builds and uploads three binaries to
+`/root/axeva_fw/tmp/deploy-probes.*` on the board, verifies their hashes, and
+prints the staging directory. Installation into `bin/` is a separate step.
+The pose commands expect two probes in `/root/axeva_fw/bin/`, matching scripts,
+and both calibration JSON files. See the [deployment guide](docs/bringup.md#probe-deployment)
+for the copy steps. `scripts/deploy-ax.sh` installs the separate FakeIo systemd service.
 
-在 AX 上进行动作前预检（不写舵机目标或扭矩）：
+Run the preflight on AX to check the pose without writing servo targets or torque.
 
 ```sh
 python3 /root/axeva_fw/scripts/init_stand_switch.py --target cycle --speed 16 --check
 ```
 
-[`init_stand_switch.py`](scripts/init_stand_switch.py) 是唯一 init/stand/cycle 入口：
-Python 生成分段路径，Rust 子进程持续插值、收发和检查反馈。
-动作需显式 `--execute`，机身受支撑且双脚离地；单目标持续保持，cycle 返回 init 后卸力。
-停止卸力不等于回到 init。当前示教回放不是自主平衡控制，嘴部 ID 34 不参与动作。
+[`init_stand_switch.py`](scripts/init_stand_switch.py) is the entry point for
+`init`, `stand`, and `cycle`. Python generates the segmented path, and the Rust
+child process continuously interpolates, exchanges messages, and checks feedback.
+For motion, pass `--execute`, support the body, and keep both feet clear.
+Single-target commands hold the pose. A cycle releases torque after returning to
+`init`. A stop releases torque at the current pose. Taught-pose replay is
+open-loop with respect to balance and excludes mouth servo ID 34.
 
-2026-11-20 的受支撑复测中，16 倍速完整往返通过；32 倍速触发 IMU 方向保护停止。
-具体使用的编码状态复核选项和验证边界见[操作与实测记录](docs/init-stand-switch.md)。
-[`servo-status-audit.py`](scripts/servo-status-audit.py) 是独立的板端舵机只读审计工具，
-运行前要求舵机已卸力；说明见[诊断指南](docs/servo-tools.md#read-only-inspection)。
+In the supported retest on 2026-11-20, the full round trip passed at 16× speed.
+At 32×, the IMU orientation guard stopped the motion. See the
+[operating instructions and test results](docs/init-stand-switch.md) for the
+encoder-status review option and what the tests covered.
+[`servo-status-audit.py`](scripts/servo-status-audit.py) is a standalone read-only
+servo audit for AX. Release servo torque before running it. See the
+[diagnostic guide](docs/servo-tools.md#read-only-inspection).
 
-## 文档入口
+## On-board ONNX bench test
 
-- [构建、部署、采样和服务](docs/bringup.md)
-- [AX650N 接线与 UART1 DTB 历史安装](docs/ax650n-hardware.md)
-- [USB 串口、Wi-Fi/BT 安装与回退](docs/ax650n-linux-drivers.md)
-- [Mac 单舵机接线](docs/servo-pc-bringup.md)
-- [init/stand 操作与保护](docs/init-stand-switch.md)
-- [位姿格式](calibration/README.md)
-- [舵机协议](docs/servo-protocol.md) · [诊断与坐标维护](docs/servo-tools.md)
+On AX, secure the robot on its support with both feet clear, then run the
+20-second motion test.
+
+```sh
+bash /root/axeva_fw/scripts/check-onnx-on-board/run-board-control.sh
+```
+
+See the [bench setup and log guide](docs/bringup.md#on-board-onnx-bench-test)
+for the files to install and how to confirm torque release.
+
+## Documentation
+
+- [Build, deployment, sampling, and services](docs/bringup.md)
+- [AX650N wiring and UART1 DTB installation record](docs/ax650n-hardware.md)
+- [USB serial, Wi-Fi and Bluetooth installation and rollback](docs/ax650n-linux-drivers.md)
+- [Single-servo wiring on Mac](docs/servo-pc-bringup.md)
+- [Init/stand operation and safeguards](docs/init-stand-switch.md)
+- [Pose file format](calibration/README.md)
+- [Servo protocol](docs/servo-protocol.md) and [diagnostics and coordinate maintenance](docs/servo-tools.md)

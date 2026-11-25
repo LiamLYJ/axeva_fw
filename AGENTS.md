@@ -8,7 +8,9 @@ a fake sampling executable, and standalone QMI8658A/HD-1910 probes. Read README.
 - Run cargo test --workspace --locked for core changes and cargo fmt --all --check.
 - Keep the 14-joint ordering aligned with the sibling axeva project's MJCF actuator list.
 - Taught encoder poses and expected offsets are stored in calibration/. Model-radian
-  zero/sign mapping, mechanical travel limits and IMU mounting rotation remain uncalibrated.
+  zero/sign mapping, measured travel limits and the estimated IMU mounting rotation
+  for on-board policy control are stored in calibration/robot-calibration.json.
+  Model zero counts are estimated from the taught stand pose and the training reference.
   Consult docs/ax650n-hardware.md and docs/servo-pc-bringup.md for verified hardware facts.
   Do not infer servo registers from XL330 defaults or the BAM model's sts3215 identifier.
 - Use standard Linux UART/termios, i2c-dev and spidev interfaces for hardware access.

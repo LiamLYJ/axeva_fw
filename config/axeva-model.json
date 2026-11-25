@@ -1,0 +1,19 @@
+{
+  "servo_model": "HD-1910",
+  "joints": [
+    {"id": 10, "name": "left_hip_yaw", "home_rad": 0, "limits_rad": [-0.4363323129985824, 0.5235987755982988]},
+    {"id": 11, "name": "left_hip_roll", "home_rad": -0.0873, "limits_rad": [-0.3839724354386992, 0.38397243543880577]},
+    {"id": 12, "name": "left_hip_pitch", "home_rad": -0.4579, "limits_rad": [-1.570796326794949, 1.5707963267948442]},
+    {"id": 13, "name": "left_knee", "home_rad": -0.0049, "limits_rad": [-1.5707963267948983, 1.5707963267948948]},
+    {"id": 14, "name": "left_ankle", "home_rad": 0.453, "limits_rad": [-1.5707963267949063, 1.5707963267948868]},
+    {"id": 30, "name": "neck_pitch", "home_rad": 0.3491, "limits_rad": [-1.5707963267948974, 1.0471975511965967]},
+    {"id": 31, "name": "head_pitch", "home_rad": 0.3491, "limits_rad": [-1.5707963267948966, 1.5707963267948966]},
+    {"id": 32, "name": "head_yaw", "home_rad": 0, "limits_rad": [-2.9670597283903613, 2.9670597283903595]},
+    {"id": 33, "name": "head_roll", "home_rad": 0, "limits_rad": [-0.43633231299858327, 0.4363323129985815]},
+    {"id": 20, "name": "right_hip_yaw", "home_rad": 0, "limits_rad": [-0.523598775598297, 0.43633231299858416]},
+    {"id": 21, "name": "right_hip_roll", "home_rad": 0.0873, "limits_rad": [-0.3839724354387507, 0.38397243543875426]},
+    {"id": 22, "name": "right_hip_pitch", "home_rad": 0.4579, "limits_rad": [-1.57079632679494, 1.570796326794853]},
+    {"id": 23, "name": "right_knee", "home_rad": 0.0049, "limits_rad": [-1.5707963267949339, 1.5707963267948593]},
+    {"id": 24, "name": "right_ankle", "home_rad": -0.453, "limits_rad": [-1.5707963267949028, 1.5707963267948903]}
+  ]
+}
