@@ -3,13 +3,11 @@
     "30": 0.5235987755982988
   },
   "run": {
-    "robotd": "tmp/board-control-20261124.7gGOPy/robotd-neck-cap",
+    "robotd": "bin/robotd",
     "runtime_config": "config/robotd.json",
     "calibration": "calibration/robot-calibration.json",
-    "onnx": "tmp/policy-shadow.4lOkv0/policy.onnx",
-    "ort_library": "tmp/policy-shadow.4lOkv0/runtime/libonnxruntime.so.1.23.2",
-    "output_dir": "tmp/board-control-20261124.7gGOPy",
-    "lock_path": "tmp/standing/stand.lock",
+    "onnx": "policy.onnx",
+    "output_dir": "tmp/board-control",
     "duration_s": 20,
     "startup_timeout_s": 8,
     "command_period_s": 0.075,

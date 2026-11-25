@@ -12,9 +12,9 @@ contract with the sibling `../axeva` simulation repository.
 | [`crates/robotd/`](crates/robotd/) | Linux I²C and serial I/O, sampling, standalone probes, and guarded motion |
 | [`drivers/ax650n/`](drivers/ax650n/) | Linux USB driver sources, pinned source manifests, and device rules, maintained separately from the Cargo build |
 | [`boards/ax650n/`](boards/ax650n/) | Board-specific device tree fragments, including UART1 enablement |
-| [`scripts/`](scripts/) | Mac setup, build and deployment, model checks, on-board diagnostics, and pose commands |
+| [`scripts/`](scripts/) | Mac setup, build and deployment, model checks, on-board diagnostics and bench tests, and pose commands |
 | [`config/`](config/) | Global and per-joint `robotd` settings, plus the Axeva model contract |
-| [`calibration/`](calibration/) | Hardware calibration, bench test settings, and taught poses |
+| [`calibration/`](calibration/) | Hardware calibration and taught poses |
 | [`docs/`](docs/) | Wiring, installation, protocol, and operation guides |
 
 `robotd` depends on `axeva-core` and calls it in the same process. Rust accesses
@@ -46,7 +46,7 @@ python3 scripts/check-model.py
 
 | Program | Purpose |
 | --- | --- |
-| `robotd` | Offline control with `--fake`, read-only hardware validation with `--board-shadow`, and 14-axis hardware control with `--board-control` |
+| `robotd` | Offline control with `--fake` and 14-axis hardware control with `--board-control` |
 | `imu-probe` | QMI8658A identification, configuration, and sampling on Linux |
 | `servo-probe` | HD-1910 serial probing, diagnostics, guarded motion, and position holding |
 
@@ -87,6 +87,18 @@ encoder-status review option and what the tests covered.
 [`servo-status-audit.py`](scripts/servo-status-audit.py) is a standalone read-only
 servo audit for AX. Release servo torque before running it. See the
 [diagnostic guide](docs/servo-tools.md#read-only-inspection).
+
+## On-board ONNX bench test
+
+On AX, secure the robot on its support with both feet clear, then run the
+20-second motion test.
+
+```sh
+bash /root/axeva_fw/scripts/check-onnx-on-board/run-board-control.sh
+```
+
+See the [bench setup and log guide](docs/bringup.md#on-board-onnx-bench-test)
+for the files to install and how to confirm torque release.
 
 ## Documentation
 

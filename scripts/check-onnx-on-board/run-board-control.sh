@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$script_dir/../.."
 
-python3 -u - "${1:-calibration/board-control-bench.json}" <<'PY'
-import fcntl
+python3 -u - "${1:-$script_dir/board-control-bench.json}" <<'PY'
 import json
 import socket
 import subprocess
@@ -13,9 +13,10 @@ import time
 from pathlib import Path
 
 
-def run_bench(bench, lock):
+def run_bench(bench):
     settings = bench["run"]
     output_dir = Path(settings["output_dir"]).resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
     run = output_dir / f"manual-{time.time_ns()}"
     sock_path = run.with_suffix(".sock")
     trace = run.with_suffix(".jsonl")
@@ -36,18 +37,19 @@ def run_bench(bench, lock):
         str(Path(settings["robotd"]).resolve()), "--board-control",
         "--config", settings["runtime_config"],
         "--onnx", settings["onnx"],
-        "--ort-library", settings["ort_library"],
         "--calibration", str(bench_calibration),
         "--command-socket", str(sock_path),
         "--ticks", str(settings["ticks"]),
         "--print-every", str(settings["print_every"]),
     ]
+    if "ort_library" in settings:
+        args.extend(["--ort-library", settings["ort_library"]])
     command = json.dumps(settings["command"]).encode()
     duration = settings["duration_s"]
 
     with trace.open("xb") as out, diag.open("xb") as err, \
          trace.open("rb") as log, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
-        proc = subprocess.Popen(args, stdout=out, stderr=err, pass_fds=(lock.fileno(),))
+        proc = subprocess.Popen(args, stdout=out, stderr=err)
         started = time.monotonic()
         first_write = None
         next_send = started
@@ -93,12 +95,5 @@ def run_bench(bench, lock):
 
 
 bench = json.loads(Path(sys.argv[1]).read_text())
-lock_path = Path(bench["run"]["lock_path"])
-lock_path.parent.mkdir(parents=True, exist_ok=True)
-with lock_path.open("a") as lock:
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        raise SystemExit(f"Servo bus lock is already held: {lock_path}")
-    run_bench(bench, lock)
+run_bench(bench)
 PY

@@ -99,7 +99,8 @@ files from the standard location.
 ## Running on the board
 
 ```sh
-./robotd --fake --ticks 100 --print-every 50
+cd /root/axeva_fw
+./bin/robotd --fake --ticks 100 --print-every 50
 ```
 
 Each JSON record contains the tick, elapsed time, 14 joint positions, and IMU
@@ -137,39 +138,22 @@ individual ticks. After a forced stop, use a different socket filename when rest
 
 FakeIo supplies simulated model angles and body-frame IMU values directly.
 
-### Read-only hardware sensor and ONNX testing
-
-Run from the firmware directory on AX. Check that the UART is free and servo
-torque is off. Keep the robot still until IMU startup sampling finishes.
-
-```sh
-mkdir -p tmp/standing
-flock -n tmp/standing/stand.lock ./bin/robotd --board-shadow \
-  --onnx policy.onnx --ort-library /path/to/libonnxruntime.so.1.23.2 \
-  --calibration calibration/robot-calibration.json --ticks 150 --print-every 1
-```
-
-By default, `robotd` reads the HD-1910 servos on `/dev/ttyS1` and samples the
-QMI8658A on `/dev/i2c-0`. It sends only READ requests to the servos. It configures
-the QMI8658A's volatile sampling registers and measures the stationary gyro bias
-on startup. Actions appear in `control.actions`, and `control.write_us` is `null`.
-An uncalibrated JSON file suffices to check sampling and inference. Verify the
-physical angle mapping and IMU mounting orientation before using them for control.
-The default behavior is to stop on a fault. For read-only diagnostics, add
-`--skip-encoder-fault-samples` to log a tick with servo encoder status `0x02` as
-a dropped sample and wait for the next complete set of readings.
-
 ### 14-axis hardware control
 
-Run from the firmware directory on AX with a calibration measured on the robot.
+Run from the firmware directory on AX with a calibration measured on the robot
+and exclusive access to the servo UART.
 For the first test, support the body and provide clearance throughout the joint
 travel. `--board-control` requires a valid ONNX policy and a command socket.
 On receipt of the first valid nonzero velocity command, it validates a policy
 output, reads and preloads the current positions, enables torque, and then
 sends all 14 position targets on each tick.
 
-    mkdir -p tmp/standing
-    flock -n tmp/standing/stand.lock ./bin/robotd --board-control \
+By default, `robotd` reads the HD-1910 servos on `/dev/ttyS1` and samples the
+QMI8658A on `/dev/i2c-0`. Start with the servos healthy and torque off. Keep
+the robot still while the controller measures the stationary gyro bias.
+
+    mkdir -p tmp
+    ./bin/robotd --board-control \
       --config config/robotd.json \
       --onnx policy.onnx --ort-library /path/to/libonnxruntime.so.1.23.2 \
       --calibration /path/to/measured-calibration.json \
@@ -194,22 +178,68 @@ be smaller than `servo_control.hard_tracking_error_counts`. The measured travel
 must map to a continuous encoder interval within 0–4095.
 
 `config/robotd.json` sets the loop rate, logging interval, command limits, serial
-and IMU parameters, and control guards. Hardware modes read these settings.
+and IMU parameters, and control guards. Board control reads these settings.
 Pass `--config` to select a different file. Existing CLI options take precedence
 for the values they set. The build generates model constants from the joint order,
 reference angles, and simulation limits in `config/axeva-model.json`.
 
-`scripts/run-board-control.sh` reads the program path, run duration, velocity
-command, and command refresh period from `calibration/board-control-bench.json`.
-It applies a +30° target cap for neck servo ID 30 through that joint's
-`policy_goal_range_rad` and saves the merged calibration with the logs. The
-script starts timing after the first complete all-axis write. A startup failure,
-interrupted run, or unconfirmed torque release produces a nonzero exit code.
+### On-board ONNX bench test
+
+The test uses these files under `/root/axeva_fw` on the board.
+
+- The matching ARM64 binary at `bin/robotd`. Install the verified
+  `"$probe_stage/robotd"` into `bin/` alongside the probes. See
+  [probe deployment](#probe-deployment).
+- The trained model as `policy.onnx`, with input `obs[1,51]` and output
+  `actions[1,14]`. Supply it separately because Git ignores `*.onnx` files.
+- The matching [runtime config](../config/robotd.json), the robot's
+  [measured calibration](../calibration/robot-calibration.json), and both files
+  from [`scripts/check-onnx-on-board/`](../scripts/check-onnx-on-board/).
+- The ARM64 CPU ONNX Runtime shared library. The board's tested layout uses
+  `lib/libonnxruntime.so.1.23.2` with `bin/libonnxruntime.so` linked to it.
+
+The launcher passes a library path when `run.ort_library` is set in
+[`board-control-bench.json`](../scripts/check-onnx-on-board/board-control-bench.json).
+Otherwise, `robotd` checks `ORT_DYLIB_PATH` and then the
+`policy.ort_library_linux` setting in the runtime config.
+
+Support the robot with both feet clear and leave room for the joints and
+wire harness to move. Give the test exclusive access to the servo UART. Run
+the launcher in the foreground on AX.
+
+```sh
+bash /root/axeva_fw/scripts/check-onnx-on-board/run-board-control.sh
+```
+
+The launcher sends `{"vx": 0.05, "vy": 0.0, "wz": 0.0}` over a per-run Unix
+datagram socket with a default refresh interval of 75 ms. It applies a +30° policy target cap
+for neck servo ID 30 and starts the 20-second timer after the first complete
+14-axis write. The default startup timeout is 8 seconds. Pass a bench JSON
+path as the first argument to select a different test configuration. Relative
+paths resolve from the firmware directory.
+
+Press Ctrl-C to request an early stop. The launcher reports an incomplete
+trial or a controller error with a nonzero exit code. By default, each run
+writes files with a `manual-<timestamp>` prefix under `tmp/board-control/`.
+
+- `.jsonl` contains one JSON record per logged tick. A non-null
+  `control.write_us` marks a completed target write to all 14 axes.
+- `.err` contains startup and error diagnostics. Read it first if the JSONL
+  file is empty. After an armed run, look for `board_control_released` with
+  `torque_off_confirmed: true`.
+- `.calibration.json` is the effective calibration for the run, including the
+  bench target cap.
+
+The supported AX650N test on 2026-11-25 recorded 997 complete 14-axis writes
+over 20.02 s, about 49.75 Hz. Independent readback confirmed torque off on all
+14 axes after the run. Thirteen axes moved 42–371 encoder counts, and left
+ankle ID 14 moved 1 count.
 
 ### systemd service
 
-`crates/robotd/systemd/robotd.service` starts the sampling loop with `--fake` by
-default. Use the `--board-control` command above for hardware control.
+`crates/robotd/systemd/robotd.service` starts the sampling loop with `--fake`
+at boot. Use the [bench launcher](#on-board-onnx-bench-test) to run the supported
+motion test.
 
 To build and deploy from Mac over SSH as root, replace `BOARD_IP` with the
 board's actual address.
@@ -265,7 +295,7 @@ uses FakeIo.
 offsets. Some joints have had their encoder coordinates rebased. Mapping those
 counts to model radians requires separate zero and direction calibration, and
 mechanical limits require separate measurements. Standalone IMU readings are
-reported in sensor axes. The hardware policy modes above describe how the
-controller uses the mounting rotation and fused gravity estimate. See the
+reported in sensor axes. Board control uses the mounting rotation and fused
+gravity estimate. See the
 [AX650N guide](ax650n-hardware.md) for wiring and historical verification, and
 the [init/stand guide](init-stand-switch.md) for supported replay and its limits.

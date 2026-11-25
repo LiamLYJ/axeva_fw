@@ -180,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn shadow_produces_a_target_without_a_write() {
+    fn unarmed_policy_produces_a_target_without_a_write() {
         let sample = fake_io().read().unwrap();
         let control = PolicyState::new(
             crate::config::RuntimeConfig::test_config()

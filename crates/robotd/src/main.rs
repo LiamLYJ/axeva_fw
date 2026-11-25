@@ -32,37 +32,27 @@ use std::{
 };
 
 #[derive(Parser, Debug)]
-#[command(
-    version,
-    about = "Axeva policy sampling, shadow runs, and board control"
-)]
-#[command(group(clap::ArgGroup::new("backend").required(true).args(["fake", "board_shadow", "board_control"])))]
-#[command(group(clap::ArgGroup::new("board").args(["board_shadow", "board_control"])))]
+#[command(version, about = "Axeva policy sampling and board control")]
+#[command(group(clap::ArgGroup::new("backend").required(true).args(["fake", "board_control"])))]
 struct Args {
     /// Use the deterministic fake backend.
     #[arg(long)]
     fake: bool,
-    /// Run a finite policy test using real sensors, with servo reads only.
-    #[arg(long, requires_all = ["onnx", "ticks"])]
-    board_shadow: bool,
     /// Use the policy to command all 14 calibrated servos on the board.
     #[arg(long, requires_all = ["onnx", "command_socket"])]
     board_control: bool,
     /// Runtime settings file.
     #[arg(long)]
     config: Option<PathBuf>,
-    /// Override the configured servo UART for board modes.
-    #[arg(long, requires = "board")]
+    /// Override the configured servo UART for board control.
+    #[arg(long, requires = "board_control")]
     servo_port: Option<String>,
-    /// Override the configured IMU I2C device for board modes.
-    #[arg(long, requires = "board")]
+    /// Override the configured IMU I2C device for board control.
+    #[arg(long, requires = "board_control")]
     imu_bus: Option<PathBuf>,
-    /// Joint and IMU mapping for board modes.
-    #[arg(long, requires = "board")]
+    /// Joint and IMU mapping for board control.
+    #[arg(long, requires = "board_control")]
     calibration: Option<PathBuf>,
-    /// In board shadow mode, log and discard ticks with an encoder status 0x02.
-    #[arg(long, requires = "board_shadow")]
-    skip_encoder_fault_samples: bool,
     /// Override the configured sampling rate.
     #[arg(long)]
     hz: Option<NonZeroU16>,
@@ -155,13 +145,7 @@ fn run(
                     None
                 };
                 if tick == 1 || tick.is_multiple_of(print_every) || last {
-                    let backend = if args.fake {
-                        "fake"
-                    } else if args.board_control {
-                        "board-control"
-                    } else {
-                        "board-shadow"
-                    };
+                    let backend = if args.fake { "fake" } else { "board-control" };
                     let mut record = serde_json::json!({"backend":backend, "servo_model":SERVO_MODEL,
                         "joint_names":JOINT_NAMES,"tick":tick,"elapsed_us":start.elapsed().as_micros(),
                         "requested_hz":hz,"overruns":overruns,"sensors":sensors});
@@ -175,17 +159,6 @@ fn run(
                 } else {
                     None
                 }
-            }
-            Err(axeva_core::io::IoError::Device(error))
-                if args.skip_encoder_fault_samples
-                    && error.kind() == io::ErrorKind::InvalidData =>
-            {
-                // No inference, action-history update, or output from a discarded sample.
-                Some(serde_json::json!({
-                    "backend": "board-shadow", "tick": tick, "discarded_sensor_sample": true,
-                    "elapsed_us": start.elapsed().as_micros(), "overruns": overruns,
-                    "reason": error.to_string(),
-                }))
             }
             Err(error) => return Err(error.into()),
         };
@@ -242,12 +215,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         .as_deref()
         .map(|path| CommandReceiver::bind(path, config.command))
         .transpose()?;
-    if args.board_shadow || args.board_control {
+    if args.board_control {
         #[cfg(target_os = "linux")]
         {
-            if args.board_control {
-                board_control::install_stop_handlers()?;
-            }
+            board_control::install_stop_handlers()?;
             let mut board = board_io::BoardIo::open(
                 args.servo_port
                     .as_deref()
@@ -256,7 +227,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                 args.calibration
                     .as_deref()
                     .unwrap_or(&config.board.calibration),
-                args.board_control,
                 &config.board,
                 config.servo_control.clone(),
             )?;
@@ -268,9 +238,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Some(policy),
                 commands,
             );
-            if args.board_control
-                && let Err(release) = board.set_torque(false)
-            {
+            if let Err(release) = board.set_torque(false) {
                 return match result {
                     Ok(()) => Err(release.into()),
                     Err(run) => Err(format!("{run}; servo release failed: {release}").into()),
@@ -279,7 +247,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             return result;
         }
         #[cfg(not(target_os = "linux"))]
-        return Err("board modes require Linux UART and i2c-dev".into());
+        return Err("board control requires Linux UART and i2c-dev".into());
     }
     let mut devices = fake_io();
     // FakeServos follows targets only with its simulated torque enabled.
@@ -307,30 +275,17 @@ mod tests {
             vec!["robotd", "--fake", "--hz", "0"],
             vec!["robotd", "--fake", "--ticks", "0"],
             vec!["robotd", "--fake", "--print-every", "0"],
-            vec!["robotd", "--board-shadow", "--onnx", "policy.onnx"],
             vec!["robotd", "--board-control", "--onnx", "policy.onnx"],
             vec![
                 "robotd",
-                "--board-control",
-                "--board-shadow",
-                "--onnx",
-                "policy.onnx",
-                "--command-socket",
-                "cmd.sock",
-                "--ticks",
-                "5",
-            ],
-            vec![
-                "robotd",
+                "--fake",
                 "--board-control",
                 "--onnx",
                 "policy.onnx",
                 "--command-socket",
                 "cmd.sock",
-                "--skip-encoder-fault-samples",
             ],
             vec!["robotd", "--fake", "--servo-port", "/dev/ttyS1"],
-            vec!["robotd", "--fake", "--skip-encoder-fault-samples"],
         ] {
             assert!(Args::try_parse_from(args).is_err());
         }

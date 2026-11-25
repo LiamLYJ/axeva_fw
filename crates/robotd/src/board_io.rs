@@ -1,4 +1,4 @@
-//! Linux board I/O for read-only policy runs and guarded position control.
+//! Linux board I/O for guarded position control.
 
 use crate::config::ImuConfig;
 #[cfg(target_os = "linux")]
@@ -12,7 +12,7 @@ use axeva_core::hd1910::{self, feedback, position, torque};
 use axeva_core::{
     hd1910::{reg, status},
     imu::ImuSample,
-    io::{IoError, Result as IoResult, RobotIo, Sensors},
+    io::{Result as IoResult, RobotIo, Sensors},
     model::{JOINT_LIMITS, JOINT_NAMES, NUM_JOINTS},
     qmi8658::{Qmi8658, SensorSample},
     servo::JointState,
@@ -153,7 +153,7 @@ pub struct BoardIo {
     gravity_body: [f64; 3],
     last_imu_at: Instant,
     last_joints: Option<([f64; NUM_JOINTS], Instant)>,
-    control: Option<BoardControl>,
+    control: BoardControl,
 }
 
 #[cfg(target_os = "linux")]
@@ -162,24 +162,19 @@ impl BoardIo {
         port: &str,
         bus: &Path,
         calibration: &Path,
-        enable_control: bool,
         settings: &BoardConfig,
         servo_control: ServoControlConfig,
     ) -> Result<Self, Box<dyn Error>> {
         let imu_settings = settings.imu;
         let calibration = Calibration::load(calibration, imu_settings)?;
-        let control = if enable_control {
-            if settings.servo_baud.get() != hd1910::DEFAULT_BAUD {
-                return Err("board control requires the verified HD-1910 baud rate".into());
-            }
-            Some(BoardControl::new(
-                calibration.joints.each_ref().map(|joint| joint.id),
-                calibration.control_ranges()?,
-                servo_control,
-            )?)
-        } else {
-            None
-        };
+        if settings.servo_baud.get() != hd1910::DEFAULT_BAUD {
+            return Err("board control requires the verified HD-1910 baud rate".into());
+        }
+        let control = BoardControl::new(
+            calibration.joints.each_ref().map(|joint| joint.id),
+            calibration.control_ranges()?,
+            servo_control,
+        )?;
         let timeout = Duration::from_millis(settings.servo_timeout_ms.get());
         let port = serialport::new(port, settings.servo_baud.get())
             .timeout(timeout)
@@ -215,11 +210,11 @@ impl BoardIo {
         eprintln!(
             "{}",
             serde_json::json!({
-                "event": if enable_control { "board_control_ready" } else { "board_shadow_ready" },
+                "event": "board_control_ready",
                 "calibration_status": calibration.status,
                 "imu_bias_sensor_rad_s": imu_bias_sensor, "initial_gravity_body": gravity_body,
                 "verified_offset_count": calibration.joints.iter().filter(|j| j.offset_bytes.is_some()).count(),
-                "servo_reads_only": !enable_control,
+                "servo_reads_only": false,
             })
         );
         Ok(Self {
@@ -258,10 +253,9 @@ impl BoardIo {
             update_gravity(self.gravity_body, gyro, accel, dt.as_secs_f64(), settings)?;
         self.last_imu_at = now;
         let [min_accel, max_accel] = settings.motion_accel_range_m_s2;
-        if self.control.is_some()
-            && (-self.gravity_body[2] < settings.max_tilt_deg.to_radians().cos()
-                || !(min_accel..=max_accel).contains(&norm(accel))
-                || norm(gyro) > settings.motion_max_gyro_rad_s)
+        if -self.gravity_body[2] < settings.max_tilt_deg.to_radians().cos()
+            || !(min_accel..=max_accel).contains(&norm(accel))
+            || norm(gyro) > settings.motion_max_gyro_rad_s
         {
             return Err(io::Error::other("board control IMU guard stopped motion"));
         }
@@ -281,9 +275,10 @@ impl RobotIo for BoardIo {
             let bytes = self
                 .servos
                 .read_register(joint.id, feedback::START, feedback::BYTES)?;
-            let raw = match &mut self.control {
-                Some(control) if control.armed() => control.read_position(index, &bytes)?,
-                _ => servo_position(&bytes, joint.id)?,
+            let raw = if self.control.armed() {
+                self.control.read_position(index, &bytes)?
+            } else {
+                servo_position(&bytes, joint.id)?
             };
             positions[index] = feedback_angle(raw, joint.zero_count, joint.sign);
         }
@@ -309,23 +304,17 @@ impl RobotIo for BoardIo {
     }
 
     fn write_positions(&mut self, targets: &[f64; NUM_JOINTS]) -> IoResult<()> {
-        let control = self.control.as_mut().ok_or(IoError::InvalidSample(
-            "board shadow has no servo write path",
-        ))?;
-        control.write_positions(&mut self.servos, targets)?;
+        self.control.write_positions(&mut self.servos, targets)?;
         Ok(())
     }
 
     fn set_torque(&mut self, enabled: bool) -> IoResult<()> {
-        let control = self.control.as_mut().ok_or(IoError::InvalidSample(
-            "board shadow has no torque write path",
-        ))?;
         if enabled {
-            control.arm(&mut self.servos)?;
+            self.control.arm(&mut self.servos)?;
             // Do not integrate the last gyro value over the arming procedure.
             self.last_imu_at = Instant::now();
         } else {
-            control.release(&mut self.servos)?;
+            self.control.release(&mut self.servos)?;
         }
         Ok(())
     }
@@ -334,9 +323,7 @@ impl RobotIo for BoardIo {
 #[cfg(target_os = "linux")]
 impl Drop for BoardIo {
     fn drop(&mut self) {
-        if let Some(control) = &mut self.control
-            && let Err(error) = control.release(&mut self.servos)
-        {
+        if let Err(error) = self.control.release(&mut self.servos) {
             eprintln!("servo release on drop: {error}");
         }
     }
@@ -424,7 +411,7 @@ fn servo_position(bytes: &[u8], id: u8) -> io::Result<u16> {
         return Err(io::Error::new(
             kind,
             format!(
-                "ID {id} torque={} fault={:#04x}; board shadow requires healthy, released servos",
+                "ID {id} torque={} fault={:#04x}; startup requires healthy, released servos",
                 bytes[feedback::TORQUE],
                 bytes[feedback::FAULT]
             ),
@@ -470,7 +457,7 @@ fn stationary_reference(
         })
     {
         return Err(io::Error::other(
-            "hold the IMU still during board shadow initialization",
+            "hold the IMU still during board control initialization",
         ));
     }
     Ok((gyro, accel, now))
