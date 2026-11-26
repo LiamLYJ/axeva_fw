@@ -18,7 +18,7 @@ use axeva_core::{
     model::{JOINT_NAMES, SERVO_MODEL},
 };
 use clap::Parser;
-use command::{CommandReceiver, Twist};
+use command::CommandReceiver;
 use config::RuntimeConfig;
 use control::PolicyState;
 use policy::OnnxPolicy;
@@ -65,7 +65,7 @@ struct Args {
     /// Axeva feed-forward policy, at the configured training rate.
     #[arg(long)]
     onnx: Option<PathBuf>,
-    /// Listen for local JSON velocity commands on this Unix datagram socket.
+    /// Listen for local JSON commands in the selected ONNX policy's format.
     #[arg(long, requires = "onnx")]
     command_socket: Option<PathBuf>,
     /// Path to the ONNX Runtime shared library (or use ORT_DYLIB_PATH).
@@ -109,9 +109,9 @@ fn run(
                         .as_mut()
                         .map(CommandReceiver::read)
                         .transpose()?
-                        .unwrap_or((Twist::default(), true));
+                        .unwrap_or_else(|| (policy.command_mode().idle(), true));
                     if args.board_control && armed && command.1 {
-                        return Err("velocity command expired while servos were armed".into());
+                        return Err("policy command expired while servos were armed".into());
                     }
                     let servo_output = (args.fake || armed).then_some(&mut *io as &mut dyn RobotIo);
                     let sample = state.step(servo_output, &sensors, sampled_at, command, |obs| {
@@ -133,7 +133,7 @@ fn run(
                         && !armed
                         && !last
                         && !command.1
-                        && command.0.values().iter().any(|&value| value != 0.0)
+                        && command.0.requests_motion()
                     {
                         // The first valid inference precedes torque. Position writes
                         // then start with the next sample taken while armed.
@@ -213,7 +213,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let commands = args
         .command_socket
         .as_deref()
-        .map(|path| CommandReceiver::bind(path, config.command))
+        .map(|path| CommandReceiver::bind(path, config.command, policy.command_mode()))
         .transpose()?;
     if args.board_control {
         #[cfg(target_os = "linux")]

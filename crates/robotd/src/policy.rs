@@ -1,6 +1,7 @@
 use crate::{
+    command::CommandMode,
     config::PolicyConfig,
-    control::{Action, OBS_LEN, Observation},
+    control::{Action, TRANSITION_OBS_LEN, VELOCITY_OBS_LEN},
 };
 use axeva_core::model::{JOINT_NAMES, NUM_JOINTS};
 use ort::{
@@ -14,7 +15,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub struct OnnxPolicy(Session);
+pub struct OnnxPolicy {
+    session: Session,
+    command_mode: CommandMode,
+}
 
 impl OnnxPolicy {
     pub fn load(
@@ -47,18 +51,40 @@ impl OnnxPolicy {
         let ([input], [output]) = (session.inputs(), session.outputs()) else {
             return Err("expected one ONNX input (obs) and one output (actions)".into());
         };
-        check_tensor(input, "obs", OBS_LEN)?;
-        check_tensor(output, "actions", NUM_JOINTS)?;
+        let width = tensor_width(input, "obs")?;
+        let command_mode = match width {
+            VELOCITY_OBS_LEN => CommandMode::Velocity,
+            TRANSITION_OBS_LEN => CommandMode::Transition,
+            _ => {
+                return Err(format!(
+                    "unsupported ONNX obs width {width}. Expected {TRANSITION_OBS_LEN} (val) or {VELOCITY_OBS_LEN} (vx, vy, wz)"
+                )
+                .into());
+            }
+        };
+        let action_width = tensor_width(output, "actions")?;
+        if action_width != NUM_JOINTS {
+            return Err(
+                format!("expected ONNX actions width {NUM_JOINTS}, got {action_width}").into(),
+            );
+        }
 
-        check_metadata(&session, settings.action_scale)?;
-        let mut policy = Self(session);
-        policy.infer(&[0.0; OBS_LEN])?;
+        check_metadata(&session, settings.action_scale, command_mode)?;
+        let mut policy = Self {
+            session,
+            command_mode,
+        };
+        policy.infer(&[0.0; VELOCITY_OBS_LEN][..width])?;
         Ok(policy)
     }
 
-    pub fn infer(&mut self, obs: &Observation) -> Result<Action, Box<dyn Error>> {
-        let input = TensorRef::from_array_view(([1usize, OBS_LEN], obs.as_slice()))?;
-        let output = self.0.run(ort::inputs!["obs" => input])?;
+    pub fn command_mode(&self) -> CommandMode {
+        self.command_mode
+    }
+
+    pub fn infer(&mut self, obs: &[f32]) -> Result<Action, Box<dyn Error>> {
+        let input = TensorRef::from_array_view(([1usize, obs.len()], obs))?;
+        let output = self.session.run(ort::inputs!["obs" => input])?;
         let (shape, values) = output
             .get("actions")
             .ok_or("ONNX inference did not produce actions")?
@@ -70,7 +96,11 @@ impl OnnxPolicy {
     }
 }
 
-fn check_metadata(session: &Session, action_scale: f64) -> Result<(), Box<dyn Error>> {
+fn check_metadata(
+    session: &Session,
+    action_scale: f64,
+    command_mode: CommandMode,
+) -> Result<(), Box<dyn Error>> {
     const OBS_TERMS: [&str; 6] = [
         "base_ang_vel",
         "projected_gravity",
@@ -81,11 +111,23 @@ fn check_metadata(session: &Session, action_scale: f64) -> Result<(), Box<dyn Er
     ];
     // Axeva's exporter records these fields. Shape-only test models may omit them.
     let metadata = session.metadata()?;
+    let keys = metadata.custom_keys()?;
+    let declared_value = |key: &str| {
+        keys.iter()
+            .any(|name| name == key)
+            .then(|| metadata.custom(key).unwrap_or_default())
+    };
+    if command_mode == CommandMode::Transition
+        && let Some(names) = declared_value("command_names")
+        && names.trim() != "val"
+    {
+        return Err("49-input ONNX command_names must be val when declared".into());
+    }
     for (key, expected) in [
         ("joint_names", JOINT_NAMES.as_slice()),
         ("observation_names", OBS_TERMS.as_slice()),
     ] {
-        if let Some(values) = metadata.custom(key)
+        if let Some(values) = declared_value(key)
             && !values
                 .split(',')
                 .map(str::trim)
@@ -94,7 +136,7 @@ fn check_metadata(session: &Session, action_scale: f64) -> Result<(), Box<dyn Er
             return Err(format!("ONNX {key} does not match the Axeva policy contract").into());
         }
     }
-    if let Some(values) = metadata.custom("action_scale") {
+    if let Some(values) = declared_value("action_scale") {
         let scales = values
             .split(',')
             .map(|value| value.trim().parse::<f64>())
@@ -111,16 +153,17 @@ fn check_metadata(session: &Session, action_scale: f64) -> Result<(), Box<dyn Er
     Ok(())
 }
 
-fn check_tensor(outlet: &Outlet, name: &str, width: usize) -> Result<(), Box<dyn Error>> {
+fn tensor_width(outlet: &Outlet, name: &str) -> Result<usize, Box<dyn Error>> {
     if outlet.name() == name
         && let ValueType::Tensor { ty, shape, .. } = outlet.dtype()
         && *ty == TensorElementType::Float32
-        && matches!(&**shape, [1 | -1, n] if *n == width as i64)
+        && let [1 | -1, width] = &**shape
+        && *width > 0
     {
-        return Ok(());
+        return Ok(usize::try_from(*width)?);
     }
     Err(format!(
-        "expected ONNX {name}: float32[1,{width}], got {}: {:?}",
+        "expected ONNX {name}: a float32 tensor with batch 1 or dynamic and a fixed feature width, got {}: {:?}",
         outlet.name(),
         outlet.dtype()
     )

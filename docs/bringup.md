@@ -122,18 +122,26 @@ mkdir -p tmp
 # On AX, use the corresponding ARM64 robotd and libonnxruntime.so.
 ```
 
-Send a velocity command from the same directory in another terminal.
+The ONNX input width selects the JSON command format. Both policies output
+`actions[1,14]`.
+
+| ONNX input | Socket command | Task |
+| --- | --- | --- |
+| `obs[1,49]` | `{"val":1}` | Init and stand transitions. `-1` requests init, `0` holds the current endpoint, and `1` requests stand. |
+| `obs[1,51]` | `{"vx":0.1,"vy":0,"wz":0}` | Body-frame velocity in m/s and yaw rate in rad/s. |
+
+Send the command from the same directory in another terminal. For example,
+use this command with the 49-input model.
 
 ```sh
-python3 -c 'import socket; s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM); s.sendto(b"{\"vx\":0.1,\"vy\":0,\"wz\":0}", "tmp/robotd.sock")'
+python3 -c 'import socket; s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM); s.sendto(b"{\"val\":1}", "tmp/robotd.sock")'
 ```
 
-Refresh motion commands at intervals shorter than 500 ms. Commands use
-body-frame velocities with limits of ±0.3 m/s, ±0.2 m/s, and ±0.5 rad/s,
-respectively. The command is zero on startup and after a timeout. Every 20 ms,
-the loop reads FakeIo, computes `actions[1,14]` from `obs[1,51]`, and writes the
-joint angle targets back to FakeIo. The `control` object reports the command,
-actions, targets, and timing. Use `--ticks N --print-every 1` to reproduce
+Refresh valid commands at intervals shorter than 500 ms by default. The
+velocity limits are ±0.3 m/s, ±0.2 m/s, and ±0.5 rad/s. The command is zero on
+startup and after a timeout. Every 20 ms, the loop reads FakeIo, runs inference,
+and writes the joint angle targets back to FakeIo. The `control` object reports
+the command, actions, targets, and timing. Use `--ticks N --print-every 1` to reproduce
 individual ticks. After a forced stop, use a different socket filename when restarting.
 
 FakeIo supplies simulated model angles and body-frame IMU values directly.
@@ -144,7 +152,7 @@ Run from the firmware directory on AX with a calibration measured on the robot
 and exclusive access to the servo UART.
 For the first test, support the body and provide clearance throughout the joint
 travel. `--board-control` requires a valid ONNX policy and a command socket.
-On receipt of the first valid nonzero velocity command, it validates a policy
+On receipt of the first valid nonzero command, it validates a policy
 output, reads and preloads the current positions, enables torque, and then
 sends all 14 position targets on each tick.
 

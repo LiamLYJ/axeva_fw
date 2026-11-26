@@ -1,4 +1,4 @@
-use crate::command::Twist;
+use crate::command::Command;
 use axeva_core::{
     io::{RobotIo, Sensors},
     model::{HOME_POSITION, JOINT_LIMITS, NUM_JOINTS},
@@ -6,13 +6,14 @@ use axeva_core::{
 use serde::Serialize;
 use std::{error::Error, time::Instant};
 
-pub const OBS_LEN: usize = 3 + 3 + 3 * NUM_JOINTS + 3;
-pub type Observation = [f32; OBS_LEN];
+const COMMON_OBS_LEN: usize = 3 + 3 + 3 * NUM_JOINTS;
+pub const VELOCITY_OBS_LEN: usize = COMMON_OBS_LEN + 3;
+pub const TRANSITION_OBS_LEN: usize = COMMON_OBS_LEN + 1;
 pub type Action = [f32; NUM_JOINTS];
 
 #[derive(Serialize)]
 pub struct ControlSample {
-    command: Twist,
+    command: Command,
     command_stale: bool,
     actions: Action,
     targets_rad: [f64; NUM_JOINTS],
@@ -41,13 +42,26 @@ impl PolicyState {
         servo_output: Option<&mut dyn RobotIo>,
         sensors: &Sensors,
         sampled_at: Instant,
-        command: (Twist, bool),
-        infer: impl FnOnce(&Observation) -> Result<Action, Box<dyn Error>>,
+        command: (Command, bool),
+        infer: impl FnOnce(&[f32]) -> Result<Action, Box<dyn Error>>,
     ) -> Result<ControlSample, Box<dyn Error>> {
         let (command, command_stale) = command;
-        let observation = self.observation(sensors, sampled_at, command)?;
+        let mut observation = self.observation(sensors, sampled_at)?;
+        let observation = match command {
+            Command::Velocity(twist) => {
+                observation[COMMON_OBS_LEN..].copy_from_slice(&twist.values());
+                &observation[..]
+            }
+            Command::Transition(transition) => {
+                observation[COMMON_OBS_LEN] = f32::from(transition.val);
+                &observation[..TRANSITION_OBS_LEN]
+            }
+        };
+        if !observation.iter().all(|value| value.is_finite()) {
+            return Err("non-finite policy observation".into());
+        }
         let infer_start = Instant::now();
-        let actions = infer(&observation)?;
+        let actions = infer(observation)?;
         let inference_us = infer_start.elapsed().as_micros();
         if !actions.iter().all(|value| value.is_finite()) {
             return Err("non-finite policy action".into());
@@ -67,7 +81,10 @@ impl PolicyState {
         } else {
             None
         };
-        self.previous_action = actions;
+        // Transition previews before arming must not become applied-action history.
+        if write_us.is_some() || matches!(command, Command::Velocity(_)) {
+            self.previous_action = actions;
+        }
         self.previous_sample = Some((sensors.joints.positions_rad, sampled_at));
         Ok(ControlSample {
             command,
@@ -84,8 +101,7 @@ impl PolicyState {
         &self,
         sensors: &Sensors,
         sampled_at: Instant,
-        command: Twist,
-    ) -> Result<Observation, Box<dyn Error>> {
+    ) -> Result<[f32; VELOCITY_OBS_LEN], Box<dyn Error>> {
         sensors.imu.validate()?;
         sensors.joints.validate()?;
         let [w, x, y, z] = sensors
@@ -109,7 +125,7 @@ impl PolicyState {
                 })
                 .unwrap_or([0.0; NUM_JOINTS])
         });
-        let mut obs = [0.0; OBS_LEN];
+        let mut obs = [0.0; VELOCITY_OBS_LEN];
         obs[0..3].copy_from_slice(&sensors.imu.angular_velocity_rad_s.map(|v| v as f32));
         obs[3..6].copy_from_slice(&gravity.map(|v| (v / norm) as f32));
         let relative: [f32; NUM_JOINTS] =
@@ -117,10 +133,6 @@ impl PolicyState {
         obs[6..20].copy_from_slice(&relative);
         obs[20..34].copy_from_slice(&velocities.map(|v| v as f32));
         obs[34..48].copy_from_slice(&self.previous_action);
-        obs[48..51].copy_from_slice(&command.values());
-        if !obs.iter().all(|value| value.is_finite()) {
-            return Err("non-finite policy observation".into());
-        }
         Ok(obs)
     }
 }
@@ -128,6 +140,7 @@ impl PolicyState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command::{CommandMode, Transition, Twist};
     use axeva_core::fake::fake_io;
     use std::{f64::consts::FRAC_1_SQRT_2, time::Duration};
 
@@ -152,12 +165,18 @@ mod tests {
         let mut action = [0.01; NUM_JOINTS];
         action[0] = 100.0; // Position guard clamps the goal, while history keeps the raw action.
         let first = state
-            .step(Some(&mut io), &sample, at, (command, false), |obs| {
-                assert_eq!(&obs[0..6], &[1.0, 2.0, 3.0, 0.0, -1.0, 0.0]);
-                assert_eq!(&obs[6..48], &[0.0; 42]);
-                assert_eq!(&obs[48..], &command.values());
-                Ok(action)
-            })
+            .step(
+                Some(&mut io),
+                &sample,
+                at,
+                (Command::Velocity(command), false),
+                |obs| {
+                    assert_eq!(&obs[0..6], &[1.0, 2.0, 3.0, 0.0, -1.0, 0.0]);
+                    assert_eq!(&obs[6..48], &[0.0; 42]);
+                    assert_eq!(&obs[48..], &command.values());
+                    Ok(action)
+                },
+            )
             .unwrap();
         assert_eq!(first.clamped_joints, 1);
         assert_eq!(first.targets_rad[0], JOINT_LIMITS[0][1]);
@@ -167,7 +186,7 @@ mod tests {
                 Some(&mut io),
                 &sample,
                 at + Duration::from_millis(20),
-                (Twist::default(), true),
+                (CommandMode::Velocity.idle(), true),
                 |obs| {
                     assert_eq!(&obs[34..48], &action);
                     assert_eq!(obs[7], 0.01f32);
@@ -191,7 +210,7 @@ mod tests {
             None,
             &sample,
             Instant::now(),
-            (Twist::default(), true),
+            (CommandMode::Velocity.idle(), true),
             |_| Ok([0.01; NUM_JOINTS]),
         )
         .unwrap();
@@ -214,11 +233,39 @@ mod tests {
                     Some(&mut io),
                     &sample,
                     Instant::now(),
-                    (Twist::default(), true),
+                    (CommandMode::Velocity.idle(), true),
                     |_| { Ok([f32::NAN; NUM_JOINTS]) }
                 )
                 .is_err()
         );
         assert_eq!(io.into_parts().1.writes, 0);
+    }
+
+    #[test]
+    fn transition_obs_has_one_command_and_tracks_only_applied_actions() {
+        let mut io = fake_io();
+        io.set_torque(true).unwrap();
+        let sample = io.read().unwrap();
+        let mut state = PolicyState::new(1.0);
+        let now = Instant::now();
+        let rise = (Command::Transition(Transition { val: 1 }), false);
+        let seat = (Command::Transition(Transition { val: -1 }), false);
+        for output in [None, Some(&mut io as &mut dyn RobotIo)] {
+            state
+                .step(output, &sample, now, rise, |obs| {
+                    assert_eq!(obs.len(), 49);
+                    assert_eq!(obs[48], 1.0);
+                    assert_eq!(obs[34..48], [0.0; NUM_JOINTS]);
+                    Ok([0.1; NUM_JOINTS])
+                })
+                .unwrap();
+        }
+        state
+            .step(None, &sample, now, seat, |obs| {
+                assert_eq!(obs[48], -1.0);
+                assert_eq!(obs[34..48], [0.1; NUM_JOINTS]);
+                Ok([0.0; NUM_JOINTS])
+            })
+            .unwrap();
     }
 }
