@@ -10,5 +10,16 @@
   "limits_status": "simulation baseline, not physical calibration",
   "hardware_servo_ids": null,
   "physical_imu": null,
-  "reference_transform": "Project/package identifiers renamed to axeva/Axeva/AXEVA; file content otherwise matches reference_commit."
+  "reference_transform": "Project/package identifiers renamed to axeva/Axeva/AXEVA; file content otherwise matches reference_commit.",
+  "joint_range_source": {
+    "git_base_commit": "72e3d70572f76940d22081d329bccf14ee7998ac",
+    "source_state": "working tree",
+    "model_sha256": "ecbf46ec7bb01ea8de67423f920b12cab80b59a56d07b0649adcf6ca13b79613",
+    "joints": [
+      "left_hip_pitch",
+      "left_knee",
+      "right_hip_pitch",
+      "right_knee"
+    ]
+  }
 }

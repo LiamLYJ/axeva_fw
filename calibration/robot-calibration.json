@@ -57,7 +57,7 @@
       "name": "left_hip_pitch",
       "zero_count": 3054,
       "sign": -1,
-      "simulation_range_rad": [-1.570796326794949, 1.5707963267948442],
+      "simulation_range_rad": [-2.0943951023931953, 2.0943951023931953],
       "safe_range_rad": [-1.52631088394621, -0.2945243112740431],
       "offset_bytes": [152, 7],
       "sign_reference": {
@@ -74,7 +74,7 @@
       "name": "left_knee",
       "zero_count": 3302,
       "sign": -1,
-      "simulation_range_rad": [-1.5707963267948983, 1.5707963267948948],
+      "simulation_range_rad": [-2.0943951023931953, 2.0943951023931953],
       "safe_range_rad": [-1.02930110867127, 0.5798447378207724],
       "offset_bytes": [254, 7],
       "sign_reference": {
@@ -204,8 +204,9 @@
       "name": "right_hip_pitch",
       "zero_count": 2347,
       "sign": -1,
-      "simulation_range_rad": [-1.57079632679494, 1.570796326794853],
+      "simulation_range_rad": [-2.0943951023931953, 2.0943951023931953],
       "safe_range_rad": [0.566038910729802, 1.77941771394734],
+      "policy_goal_range_rad": [0.566038910729802, 1.570796326794853],
       "offset_bytes": [201, 6],
       "sign_reference": {
         "method": "manual_hip_flexion",
@@ -221,7 +222,7 @@
       "name": "right_knee",
       "zero_count": 1325,
       "sign": -1,
-      "simulation_range_rad": [-1.5707963267949339, 1.5707963267948593],
+      "simulation_range_rad": [-2.0943951023931953, 2.0943951023931953],
       "safe_range_rad": [-0.035281558121369745, 0.651941834851397],
       "offset_bytes": [192, 7],
       "sign_reference": {
