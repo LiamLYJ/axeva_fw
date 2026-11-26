@@ -169,8 +169,10 @@ The calibration must set `status` to `calibrated` and
 `joint_zero_reference.signs_measured` to `true`, and provide measured
 `safe_range_rad` and `offset_bytes` for all 14 axes. The controller verifies
 the servo offset registers and checks feedback against measured travel limits.
-It clamps policy targets to the intersection of the simulated and measured
-ranges, then approaches them in steps. `servo_control.joint_tuning` in
+It clamps policy targets to the intersection of the simulated range,
+measured range, and optional `policy_goal_range_rad`, then approaches them
+in steps. ID 22 retains its previous +90° policy goal ceiling while its
+simulation range is ±120°. `servo_control.joint_tuning` in
 `config/robotd.json` provides `max_goal_step_counts` and `settled_error_counts`
 for each calibrated servo ID. ID 30 uses 1 and 20, respectively. The other axes use
 4 and 16. Each axis uses its own step limit. Its settled-error tolerance must
