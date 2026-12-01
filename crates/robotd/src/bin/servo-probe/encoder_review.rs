@@ -1,5 +1,5 @@
 //! Default-off supported-fixture experiment. A faulted frame is never feedback.
-//! No target/torque writes occur during review; two healthy settled reads are required.
+//! Reviews only read feedback. Fixed calibration holds and moving cycles have distinct retry rules.
 use super::hold::{self, Bus, Feedback, Target};
 use axeva_core::hd1910::{feedback, reg, status, torque};
 use serde_json::{Value, json};
@@ -13,6 +13,8 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const REVIEW_MS: u64 = 100;
 const SPACING_MS: u64 = 20;
+const HOLD_RECHECK_MS: u64 = 50;
+const HOLD_RECHECKS: u8 = 3;
 const MAX_REVIEWS: u8 = 3;
 const SETTLED_COUNTS: u16 = 16;
 const STABLE_COUNTS: u16 = 4;
@@ -55,6 +57,14 @@ impl Clock for WallClock {
     }
 }
 
+enum HoldFrame {
+    Healthy(Vec<u8>),
+    EncoderFault {
+        bytes: Vec<u8>,
+        raw_rx: Option<String>,
+    },
+}
+
 pub struct ReviewBus<B, S, E, C = WallClock> {
     inner: B,
     enabled: bool,
@@ -63,6 +73,7 @@ pub struct ReviewBus<B, S, E, C = WallClock> {
     clock: C,
     healthy: BTreeMap<u8, Vec<u8>>,
     reviewed: u8,
+    recovered_holds: u64,
 }
 impl<B, S, E> ReviewBus<B, S, E> {
     pub fn new(inner: B, enabled: bool, stop: S, emit: E) -> Self {
@@ -74,17 +85,25 @@ impl<B, S, E> ReviewBus<B, S, E> {
             clock: WallClock::default(),
             healthy: BTreeMap::new(),
             reviewed: 0,
+            recovered_holds: 0,
         }
     }
 }
-pub fn policy(enabled: bool) -> Value {
+pub fn policy(enabled: bool, scope: &str) -> Value {
     json!({"event":"encoder_review_policy", "enabled":enabled,
-        "scope":"supported pose pair only; body supported and feet clear",
+        "scope":scope,
         "status":status::MAGNETIC_ENCODER_ERROR,"register":feedback::START,"read_count":feedback::BYTES,"review_deadline_ms":REVIEW_MS,
         "healthy_read_spacing_ms":SPACING_MS,"required_healthy_reads":2,
         "max_reviews_per_process":MAX_REVIEWS,"review_settled_counts":SETTLED_COUNTS,
         "review_stable_counts":STABLE_COUNTS,
         "targets_frozen_during_review":true,"faulted_feedback_accepted":false})
+}
+pub fn hold_policy(enabled: bool, scope: &str) -> Value {
+    json!({"event":"encoder_review_policy", "enabled":enabled, "scope":scope,
+        "status":status::MAGNETIC_ENCODER_ERROR, "register":feedback::START,
+        "read_count":feedback::BYTES, "recheck_spacing_ms":HOLD_RECHECK_MS,
+        "max_rechecks_per_incident":HOLD_RECHECKS, "required_healthy_reads":1,
+        "targets_frozen_during_review":true, "faulted_feedback_accepted":false})
 }
 fn word(bytes: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([bytes[at], bytes[at + 1]])
@@ -102,12 +121,126 @@ fn candidate_valid(bytes: &[u8], target: Target, tolerance: u16) -> bool {
     let position = word(bytes, feedback::POSITION);
     bytes[feedback::TORQUE] == torque::ENABLED
         && word(bytes, feedback::GOAL_POSITION) == target.position
-        && (target.min..=target.max).contains(&position)
-        && position.abs_diff(target.position) <= tolerance
+        && target.contains(position)
+        && hold::count(position).abs_diff(hold::count(target.position)) <= u32::from(tolerance)
         && (40..=85).contains(&bytes[feedback::VOLTAGE])
         && bytes[feedback::TEMPERATURE] <= 60
 }
 impl<B: Bus, S: Fn() -> bool, E: FnMut(Value) -> Result<()>, C: Clock> ReviewBus<B, S, E, C> {
+    fn read_hold_frame(&mut self, id: u8) -> Result<HoldFrame> {
+        match self.inner.read(id, feedback::START, feedback::BYTES) {
+            Ok(bytes) => {
+                if bytes.len() != usize::from(feedback::BYTES) {
+                    return Err(format!("ID {id}: short hold feedback read").into());
+                }
+                match bytes[feedback::FAULT] {
+                    status::OK => Ok(HoldFrame::Healthy(bytes)),
+                    status::MAGNETIC_ENCODER_ERROR => Ok(HoldFrame::EncoderFault {
+                        bytes,
+                        raw_rx: None,
+                    }),
+                    other => Err(format!(
+                        "ID {id}: hold status register 0x41 reported 0x{other:02X}"
+                    )
+                    .into()),
+                }
+            }
+            Err(error) => {
+                let fault = error.downcast::<ReadStatusError>()?;
+                if fault.id != id
+                    || fault.address != feedback::START
+                    || fault.status != status::MAGNETIC_ENCODER_ERROR
+                    || fault.bytes.len() != usize::from(feedback::BYTES)
+                    || !matches!(
+                        fault.bytes[feedback::FAULT],
+                        status::OK | status::MAGNETIC_ENCODER_ERROR
+                    )
+                {
+                    return Err(fault);
+                }
+                Ok(HoldFrame::EncoderFault {
+                    bytes: fault.bytes,
+                    raw_rx: Some(fault.raw_rx),
+                })
+            }
+        }
+    }
+
+    fn fixed_hold_feedback(&mut self, target: Target, tolerance: u16) -> Result<Feedback> {
+        let (fault, raw_rx) = match self.read_hold_frame(target.id)? {
+            HoldFrame::Healthy(bytes) => {
+                let feedback = hold::decode_feedback(&bytes, target, tolerance)?;
+                self.healthy.insert(target.id, bytes);
+                return Ok(feedback);
+            }
+            HoldFrame::EncoderFault { bytes, raw_rx } => (bytes, raw_rx),
+        };
+        (self.emit)(json!({"event":"encoder_review_started","id":target.id,
+            "target_raw":target.position,"status":status::MAGNETIC_ENCODER_ERROR,"raw_rx":raw_rx,
+            "bytes":fault,"target_writes_during_review":0}))?;
+        let result = self.recheck_fixed_hold(target, tolerance, &fault);
+        if let Err(reason) = &result {
+            (self.emit)(json!({"event":"encoder_review_rejected","id":target.id,
+                "reason":reason.to_string(),"original_status":status::MAGNETIC_ENCODER_ERROR}))?;
+        }
+        result
+    }
+
+    fn recheck_fixed_hold(
+        &mut self,
+        target: Target,
+        tolerance: u16,
+        fault: &[u8],
+    ) -> Result<Feedback> {
+        let previous = self
+            .healthy
+            .get(&target.id)
+            .ok_or("no prior healthy runtime feedback")?;
+        if !candidate_valid(fault, target, tolerance) || !same_configuration(previous, fault) {
+            return Err(
+                format!("ID {}: invalid hold feedback accompanying 0x02", target.id).into(),
+            );
+        }
+        let start = self.clock.now();
+        for attempt in 1..=HOLD_RECHECKS {
+            hold::check_stop(&self.stop)?;
+            self.clock.wait(Duration::from_millis(HOLD_RECHECK_MS));
+            hold::check_stop(&self.stop)?;
+            let frame = self.read_hold_frame(target.id)?;
+            hold::check_stop(&self.stop)?;
+            let (bytes, status) = match &frame {
+                HoldFrame::Healthy(bytes) => (bytes, status::OK),
+                HoldFrame::EncoderFault { bytes, .. } => (bytes, status::MAGNETIC_ENCODER_ERROR),
+            };
+            if !candidate_valid(bytes, target, tolerance) || !same_configuration(fault, bytes) {
+                return Err(format!(
+                    "ID {}: hold target/configuration/environment changed",
+                    target.id
+                )
+                .into());
+            }
+            let elapsed = (self.clock.now() - start).as_millis();
+            (self.emit)(
+                json!({"event":"encoder_review_sample","id":target.id,"sample_index":attempt,
+                "elapsed_ms":elapsed,"status":status,"bytes":bytes}),
+            )?;
+            if let HoldFrame::Healthy(bytes) = frame {
+                let feedback = hold::decode_feedback(&bytes, target, tolerance)?;
+                self.recovered_holds = self.recovered_holds.saturating_add(1);
+                (self.emit)(json!({"event":"encoder_review_recovered","id":target.id,
+                    "review_index":self.recovered_holds.saturating_add(u64::from(self.reviewed)),"sample_index":attempt,"elapsed_ms":elapsed,
+                    "target_raw":target.position,"position_raw":feedback.position}))?;
+                self.healthy.insert(target.id, bytes);
+                return Ok(feedback);
+            }
+        }
+        Err(format!(
+            "ID {}: encoder status 0x02 persisted through all {HOLD_RECHECKS} rechecks",
+            target.id
+        )
+        .into())
+    }
+
     fn review(
         &mut self,
         target: Target,
@@ -155,7 +288,9 @@ impl<B: Bus, S: Fn() -> bool, E: FnMut(Value) -> Result<()>, C: Clock> ReviewBus
                 return Err("encoder review target/configuration/environment changed".into());
             }
             let feedback = hold::decode_feedback(&bytes, target, tolerance.min(SETTLED_COUNTS))?;
-            if first_position.is_some_and(|p: u16| p.abs_diff(feedback.position) > STABLE_COUNTS) {
+            if first_position.is_some_and(|p: u16| {
+                hold::count(p).abs_diff(hold::count(feedback.position)) > u32::from(STABLE_COUNTS)
+            }) {
                 return Err("encoder review position did not stabilize".into());
             }
             first_position = Some(feedback.position);
@@ -166,7 +301,7 @@ impl<B: Bus, S: Fn() -> bool, E: FnMut(Value) -> Result<()>, C: Clock> ReviewBus
             last_feedback = Some(feedback);
         }
         (self.emit)(json!({"event":"encoder_review_recovered","id":target.id,
-            "elapsed_ms":(self.clock.now()-start).as_millis(),"review_index":self.reviewed,
+            "elapsed_ms":(self.clock.now()-start).as_millis(),"review_index":self.recovered_holds.saturating_add(u64::from(self.reviewed)),
             "target_raw":target.position,"position_raw":word(&last_bytes,feedback::POSITION)}))?;
         self.healthy.insert(target.id, last_bytes);
         last_feedback.ok_or_else(|| "encoder review missing feedback".into())
@@ -184,6 +319,24 @@ impl<B: Bus, S: Fn() -> bool, E: FnMut(Value) -> Result<()>, C: Clock> Bus
             self.healthy.remove(&id);
         }
         self.inner.write(id, register, bytes)
+    }
+    fn hold_reading(
+        &mut self,
+        target: Target,
+        tolerance: u16,
+        fixed: bool,
+    ) -> Result<(u16, u8, u8)> {
+        // A complete feedback block carries both the status register and the
+        // settings needed to decide whether a transient is eligible for review.
+        let feedback = if fixed && self.enabled {
+            self.fixed_hold_feedback(target, tolerance)?
+        } else {
+            self.feedback(target, tolerance)?
+        };
+        if feedback.goal_position != target.position {
+            return Err(format!("ID {}: hold goal readback changed", target.id).into());
+        }
+        Ok((feedback.position, feedback.voltage, feedback.temperature))
     }
     fn feedback(&mut self, target: Target, tolerance: u16) -> Result<Feedback> {
         match self.inner.read(target.id, feedback::START, feedback::BYTES) {
@@ -331,11 +484,120 @@ mod tests {
             clock: TestClock::default(),
             healthy: BTreeMap::new(),
             reviewed: 0,
+            recovered_holds: 0,
         };
         (b, events, stop)
     }
     fn consume_good(b: &mut TestBus) {
         assert_eq!(b.feedback(target(), 32).unwrap().position, 1990);
+    }
+
+    #[test]
+    fn calibration_hold_keeps_its_captured_goal_during_review() {
+        let mut changed = healthy();
+        changed[feedback::GOAL_POSITION] ^= 1;
+        let (mut bus, _, _) = bus(
+            vec![
+                Ok(healthy()),
+                status_error(2, healthy()),
+                Ok(healthy()),
+                Ok(changed),
+            ],
+            true,
+        );
+        assert_eq!(
+            bus.hold_reading(target(), 32, true).unwrap(),
+            (1990, 81, 36)
+        );
+        assert_eq!(
+            bus.hold_reading(target(), 32, true).unwrap(),
+            (1990, 81, 36)
+        );
+        assert_eq!(bus.recovered_holds, 1);
+        assert!(bus.hold_reading(target(), 32, true).is_err());
+        assert!(bus.inner.writes.is_empty());
+    }
+
+    #[test]
+    fn fixed_hold_resumes_on_first_healthy_recheck_and_resets_each_incident() {
+        let mut register_only = healthy();
+        register_only[feedback::FAULT] = 2;
+        let mut queue = vec![Ok(healthy())];
+        for attempt in [1, 2, 3, 1] {
+            queue.push(Ok(register_only.clone()));
+            queue.extend((1..attempt).map(|_| status_error(2, healthy())));
+            queue.push(Ok(healthy()));
+        }
+        let (mut bus, events, _) = bus(queue, true);
+        let mut elapsed = Duration::ZERO;
+        assert!(bus.hold_reading(target(), 32, true).is_ok());
+        for (index, attempt) in [1, 2, 3, 1].into_iter().enumerate() {
+            assert!(bus.hold_reading(target(), 32, true).is_ok());
+            elapsed += Duration::from_millis(50 * attempt);
+            assert_eq!(bus.clock.now(), elapsed);
+            let events = events.borrow();
+            let last = events.last().unwrap();
+            assert_eq!(last["event"], "encoder_review_recovered");
+            assert_eq!(last["review_index"], index + 1);
+            assert_eq!(last["sample_index"], attempt);
+        }
+        assert!(bus.inner.reads.is_empty());
+        assert!(bus.inner.writes.is_empty());
+    }
+
+    #[test]
+    fn fixed_hold_rejects_third_bad_recheck_and_releases_without_another_wait() {
+        let mut queue = vec![Ok(healthy())];
+        queue.extend((0..4).map(|_| status_error(2, healthy())));
+        let (mut bus, events, _) = bus(queue, true);
+        assert!(bus.hold_reading(target(), 32, true).is_ok());
+        assert!(
+            bus.hold_reading(target(), 32, true)
+                .unwrap_err()
+                .to_string()
+                .contains("all 3 rechecks")
+        );
+        assert!(bus.inner.writes.is_empty());
+        assert_eq!(
+            events.borrow().last().unwrap()["event"],
+            "encoder_review_rejected"
+        );
+        hold::release(&mut bus, &[10, 14]).unwrap();
+        assert_eq!(bus.clock.now(), Duration::from_millis(150));
+        assert_eq!(
+            bus.inner.writes,
+            vec![(14, 0x28, vec![0]), (10, 0x28, vec![0])]
+        );
+    }
+
+    #[test]
+    fn fixed_hold_stops_on_other_faults_invalid_feedback_timeout_or_stop() {
+        let mut changed = healthy();
+        changed[feedback::GOAL_POSITION] ^= 1;
+        let mut hot = healthy();
+        hot[feedback::TEMPERATURE] = 65;
+        for bad in [
+            status_error(6, healthy()),
+            status_error(2, hot),
+            Ok(changed),
+            Ok(vec![]),
+            Err("timeout".into()),
+        ] {
+            let (mut bus, _, _) = bus(vec![Ok(healthy()), status_error(2, healthy()), bad], true);
+            assert!(bus.hold_reading(target(), 32, true).is_ok());
+            assert!(bus.hold_reading(target(), 32, true).is_err());
+            assert_eq!(bus.clock.now(), Duration::from_millis(50));
+            assert_eq!(bus.inner.read_count, 3);
+        }
+        let (mut bus, _, stop) = bus(vec![Ok(healthy()), status_error(2, healthy())], true);
+        assert!(bus.hold_reading(target(), 32, true).is_ok());
+        bus.clock.cancel = Some(stop);
+        assert!(
+            bus.hold_reading(target(), 32, true)
+                .unwrap_err()
+                .is::<hold::StopRequested>()
+        );
+        assert_eq!(bus.inner.read_count, 2);
     }
 
     #[test]
@@ -376,6 +638,32 @@ mod tests {
         );
         assert_eq!(events.last().unwrap()["event"], "encoder_review_recovered");
     }
+    #[test]
+    fn review_index_increases_across_hold_and_recall() {
+        let (mut b, log, _) = bus(
+            vec![
+                Ok(healthy()),
+                status_error(2, healthy()),
+                Ok(healthy()),
+                status_error(2, healthy()),
+                Ok(healthy()),
+                Ok(healthy()),
+            ],
+            true,
+        );
+        for fixed in [true, true, false] {
+            b.hold_reading(target(), 32, fixed).unwrap();
+        }
+        let indices: Vec<_> = log
+            .borrow()
+            .iter()
+            .filter(|e| e["event"] == "encoder_review_recovered")
+            .map(|e| e["review_index"].as_u64().unwrap())
+            .collect();
+        assert_eq!(indices, [1, 2]);
+        assert_eq!(b.reviewed, 1);
+    }
+
     #[test]
     fn prior_valid_feedback_is_required() {
         let (mut b, _, _) = bus(vec![status_error(2, healthy())], true);
