@@ -12,6 +12,7 @@ impl Imu for FakeImu {
         Ok(ImuSample {
             angular_velocity_rad_s: [0.; 3],
             acceleration_m_s2: [0., 0., 9.81],
+            estimated_linear_acceleration_body_m_s2: [0.; 3],
             orientation_wxyz: Some([1., 0., 0., 0.]),
         })
     }

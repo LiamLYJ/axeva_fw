@@ -17,6 +17,7 @@ pub struct ControlSample {
     command_stale: bool,
     actions: Action,
     targets_rad: [f64; NUM_JOINTS],
+    estimated_linear_acceleration_body_m_s2: [f64; 3],
     clamped_joints: usize,
     inference_us: u128,
     write_us: Option<u128>,
@@ -91,6 +92,9 @@ impl PolicyState {
             command_stale,
             actions,
             targets_rad,
+            estimated_linear_acceleration_body_m_s2: sensors
+                .imu
+                .estimated_linear_acceleration_body_m_s2,
             clamped_joints,
             inference_us,
             write_us,

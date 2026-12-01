@@ -7,6 +7,8 @@ pub struct ImuSample {
     pub angular_velocity_rad_s: [f64; 3],
     /// Accelerometer specific force; stationary upright reads approximately +g on z.
     pub acceleration_m_s2: [f64; 3],
+    /// Gravity-compensated acceleration at the IMU, in body axes (m/s²).
+    pub estimated_linear_acceleration_body_m_s2: [f64; 3],
     /// Body-to-world orientation, scalar first. None until valid fusion is available.
     pub orientation_wxyz: Option<[f64; 4]>,
 }
@@ -16,6 +18,7 @@ impl ImuSample {
             .angular_velocity_rad_s
             .iter()
             .chain(self.acceleration_m_s2.iter())
+            .chain(self.estimated_linear_acceleration_body_m_s2.iter())
             .all(|x| x.is_finite())
         {
             return Err(IoError::InvalidSample("non-finite IMU measurement"));
@@ -43,6 +46,7 @@ mod tests {
         let mut s = ImuSample {
             angular_velocity_rad_s: [0.; 3],
             acceleration_m_s2: [0., 0., 9.81],
+            estimated_linear_acceleration_body_m_s2: [0.; 3],
             orientation_wxyz: None,
         };
         assert!(s.validate().is_ok());

@@ -55,6 +55,84 @@ struct JointZeroReference {
 #[derive(Deserialize)]
 struct ImuMapping {
     body_from_sensor_wxyz: [f64; 4],
+    gyro_bias_sensor_rad_s: Option<[f64; 3]>,
+    gyro_matrix: Option<[[f64; 3]; 3]>,
+    accel_matrix: Option<[[f64; 3]; 3]>,
+    accel_offset: Option<[f64; 3]>,
+}
+
+#[cfg(target_os = "linux")]
+impl ImuMapping {
+    fn validate_gyro(&self) -> Result<(), Box<dyn Error>> {
+        let bias = self.gyro_bias_sensor_rad_s.unwrap_or([0.0; 3]);
+        let matrix =
+            self.gyro_matrix
+                .unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        if norm(bias) <= 3.0
+            && (0..3).all(|i| {
+                (0..3).all(|j| {
+                    matrix[i][j].is_finite()
+                        && if i == j {
+                            matrix[i][j] > 0.8 && matrix[i][j] < 1.2
+                        } else {
+                            matrix[i][j].abs() <= 0.03
+                        }
+                })
+            })
+        {
+            Ok(())
+        } else {
+            Err("invalid gyroscope calibration".into())
+        }
+    }
+
+    fn correct_gyro(&self, raw: [f64; 3], startup_bias: [f64; 3]) -> [f64; 3] {
+        let bias = self.gyro_bias_sensor_rad_s.unwrap_or(startup_bias);
+        let matrix =
+            self.gyro_matrix
+                .unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        std::array::from_fn(|i| {
+            matrix[i]
+                .iter()
+                .zip(raw.into_iter().zip(bias))
+                .map(|(scale, (value, offset))| *scale * (value - offset))
+                .sum()
+        })
+    }
+
+    fn validate_accel(&self) -> Result<(), Box<dyn Error>> {
+        match (self.accel_matrix, self.accel_offset) {
+            (None, None) => Ok(()),
+            (Some(m), Some(b))
+                if norm(b) <= 3.0
+                    && (0..3).all(|i| {
+                        (0..3).all(|j| {
+                            if i == j {
+                                m[i][j] > 0.8 && m[i][j] < 1.2
+                            } else {
+                                m[i][j].abs() <= 1e-9
+                            }
+                        })
+                    }) =>
+            {
+                Ok(())
+            }
+            _ => Err("invalid or incomplete accelerometer six-face calibration".into()),
+        }
+    }
+
+    fn correct_accel(&self, raw: [f64; 3]) -> [f64; 3] {
+        match (self.accel_matrix, self.accel_offset) {
+            (Some(m), Some(b)) => std::array::from_fn(|i| {
+                m[i].iter()
+                    .zip(raw)
+                    .map(|(scale, x)| *scale * x)
+                    .sum::<f64>()
+                    + b[i]
+            }),
+            _ => raw,
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -76,6 +154,8 @@ impl Calibration {
         if calibration.schema_version != 1 {
             return Err("unsupported board calibration schema".into());
         }
+        calibration.imu.validate_gyro()?;
+        calibration.imu.validate_accel()?;
         let q = calibration.imu.body_from_sensor_wxyz;
         if !q.iter().all(|v| v.is_finite())
             || (q.iter().map(|v| v * v).sum::<f64>() - 1.0).abs()
@@ -199,8 +279,12 @@ impl BoardIo {
         }
         let mut imu = Qmi8658::new(I2cDevice::open(bus, imu_settings.address)?);
         imu.configure()?;
-        let (imu_bias_sensor, acceleration_sensor, last_imu_at) =
-            stationary_reference(&mut imu, imu_settings)?;
+        let (startup_gyro_mean_sensor, acceleration_sensor, last_imu_at) =
+            stationary_reference(&mut imu, imu_settings, &calibration.imu)?;
+        let imu_bias_sensor = calibration
+            .imu
+            .gyro_bias_sensor_rad_s
+            .unwrap_or(startup_gyro_mean_sensor);
         let gravity_body = unit(
             rotate(calibration.imu.body_from_sensor_wxyz, acceleration_sensor),
             imu_settings.min_vector_norm,
@@ -212,7 +296,14 @@ impl BoardIo {
             serde_json::json!({
                 "event": "board_control_ready",
                 "calibration_status": calibration.status,
-                "imu_bias_sensor_rad_s": imu_bias_sensor, "initial_gravity_body": gravity_body,
+                "imu_bias_sensor_rad_s": imu_bias_sensor,
+                "gyro_bias_source": if calibration.imu.gyro_bias_sensor_rad_s.is_some() {
+                    "calibration_json"
+                } else {
+                    "startup_stationary_mean"
+                },
+                "startup_gyro_mean_sensor_rad_s": startup_gyro_mean_sensor,
+                "initial_gravity_body": gravity_body,
                 "verified_offset_count": calibration.joints.iter().filter(|j| j.offset_bytes.is_some()).count(),
                 "servo_reads_only": false,
             })
@@ -246,9 +337,14 @@ impl BoardIo {
         let mount = self.calibration.imu.body_from_sensor_wxyz;
         let gyro = rotate(
             mount,
-            std::array::from_fn(|i| sample.angular_velocity_rad_s[i] - self.imu_bias_sensor[i]),
+            self.calibration
+                .imu
+                .correct_gyro(sample.angular_velocity_rad_s, self.imu_bias_sensor),
         );
-        let accel = rotate(mount, sample.acceleration_m_s2);
+        let accel = rotate(
+            mount,
+            self.calibration.imu.correct_accel(sample.acceleration_m_s2),
+        );
         self.gravity_body =
             update_gravity(self.gravity_body, gyro, accel, dt.as_secs_f64(), settings)?;
         self.last_imu_at = now;
@@ -262,6 +358,9 @@ impl BoardIo {
         Ok(ImuSample {
             angular_velocity_rad_s: gyro,
             acceleration_m_s2: accel,
+            estimated_linear_acceleration_body_m_s2: std::array::from_fn(|i| {
+                accel[i] + 9.80665 * self.gravity_body[i]
+            }),
             orientation_wxyz: Some(tilt_quaternion(self.gravity_body, settings.min_vector_norm)),
         })
     }
@@ -434,12 +533,15 @@ fn feedback_angle(raw: u16, zero_count: i32, sign: i8) -> f64 {
 fn stationary_reference(
     imu: &mut Qmi8658<I2cDevice>,
     settings: ImuConfig,
+    mapping: &ImuMapping,
 ) -> io::Result<([f64; 3], [f64; 3], Instant)> {
     let count = settings.startup_samples.get();
     let timeout = Duration::from_millis(settings.sample_timeout_ms.get());
     let mut samples = Vec::with_capacity(count);
     for _ in 0..count {
-        samples.push(imu.sample(timeout)?);
+        let mut sample = imu.sample(timeout)?;
+        sample.acceleration_m_s2 = mapping.correct_accel(sample.acceleration_m_s2);
+        samples.push(sample);
     }
     let now = Instant::now();
     let mean = |field: fn(&SensorSample) -> [f64; 3]| {
