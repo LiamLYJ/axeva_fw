@@ -16,9 +16,13 @@ use std::{
 
 mod cycle;
 mod encoder_review;
+const POSE_PAIR_REVIEW: &str = "supported pose pair only; body supported and feet clear";
+const HOLD_REVIEW: &str = "supported calibration hold; fixed targets and healthy runtime feedback";
 mod hold;
 mod rebase;
 mod smooth;
+#[cfg(any(target_os = "linux", test))]
+mod supervisor;
 
 /// SCS-family diagnostic. Actuation requires explicit movement/hold options.
 #[derive(Debug, Parser)]
@@ -63,11 +67,23 @@ struct Args {
     #[arg(long, requires = "rebase_current_to_center")]
     rebase_log: Option<std::path::PathBuf>,
     /// Capture these IDs' current positions; attempt verified release on exit.
-    #[arg(long, value_delimiter = ',', requires = "hold_ms", conflicts_with_all = ["id", "scan", "set_id", "nudge_steps", "inspect", "read_position", "release"])]
+    #[arg(long, value_delimiter = ',', requires = "hold_lifetime", conflicts_with_all = ["id", "scan", "set_id", "nudge_steps", "inspect", "read_position", "release"])]
     hold_current: Vec<u8>,
-    /// Required hold duration, 1000..=60000 ms. Not an autonomous standing controller.
-    #[arg(long, value_parser = clap::value_parser!(u64).range(1000..=60000), requires = "hold_current")]
+    /// Timed hold duration, 1000..=60000 ms. Not an autonomous standing controller.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1000..=60000), group = "hold_lifetime", requires = "hold_current")]
     hold_ms: Option<u64>,
+    /// Keep the captured targets while the workbench sends heartbeat bytes on stdin.
+    #[arg(long, group = "hold_lifetime", requires = "hold_current")]
+    hold_supervised: bool,
+    /// Review an isolated encoder error during a supported, fixed-target calibration hold.
+    #[arg(long, requires = "hold_supervised", conflicts_with = "hold_ms")]
+    hold_encoder_review: bool,
+    /// Workbench calibration: temporarily select signed multi-turn position with EEPROM locked.
+    #[arg(long, requires = "hold_encoder_review")]
+    hold_calibration_multiturn: bool,
+    /// Slowly return to 14 saved position register words and keep holding.
+    #[arg(long, value_delimiter = ',', requires = "hold_encoder_review")]
+    hold_recall_positions: Vec<u16>,
     /// Explicitly disable torque for these IDs, with readback; does not change targets.
     #[arg(long, value_delimiter = ',', conflicts_with_all = ["id", "scan", "set_id", "nudge_steps", "inspect", "read_position", "hold_current", "hold_ms"])]
     release: Vec<u8>,
@@ -560,7 +576,10 @@ extern "C" fn stop_hold(_: libc::c_int) {
 fn run_hold(
     port: &mut dyn SerialPort,
     ids: &[u8],
-    duration: Duration,
+    duration: Option<Duration>,
+    review: bool,
+    multiturn: bool,
+    recall: &[u16],
     timeout: Duration,
 ) -> Result<(), Box<dyn Error>> {
     use std::io::Write;
@@ -571,24 +590,45 @@ fn run_hold(
             return Err(std::io::Error::last_os_error().into());
         }
     }
-    let mut output = std::io::stdout().lock();
-    hold::run(
-        &mut HoldBus { port, timeout },
-        ids,
-        duration,
-        || HOLD_STOP.load(std::sync::atomic::Ordering::SeqCst),
-        |event| {
-            writeln!(output, "{event}")?;
-            output.flush()?;
-            Ok(())
-        },
-    )
+    let supervisor = if duration.is_none() {
+        Some(supervisor::Supervisor::connect()?)
+    } else {
+        None
+    };
+    let stop = || {
+        HOLD_STOP.load(std::sync::atomic::Ordering::SeqCst)
+            || supervisor.as_ref().is_some_and(|s| !s.connected())
+    };
+    let emit = |event| -> Result<(), Box<dyn Error>> {
+        let mut output = std::io::stdout().lock();
+        writeln!(output, "{event}")?;
+        output.flush()?;
+        Ok(())
+    };
+    let next_command = || supervisor.as_ref().and_then(|s| s.take_command());
+    let controls = supervisor
+        .as_ref()
+        .map(|_| &next_command as &dyn Fn() -> Option<hold::AxisCommand>);
+    let mut raw = HoldBus { port, timeout };
+    if review {
+        let mut bus = encoder_review::ReviewBus::new(raw, true, stop, emit);
+        emit(encoder_review::hold_policy(true, HOLD_REVIEW))?;
+        if multiturn {
+            return hold::run_calibration(&mut bus, ids, recall, stop, controls, emit);
+        }
+        hold::run_to(&mut bus, ids, duration, recall, stop, controls, emit)
+    } else {
+        hold::run_to(&mut raw, ids, duration, &[], stop, controls, emit)
+    }
 }
 #[cfg(not(target_os = "linux"))]
 fn run_hold(
     _: &mut dyn SerialPort,
     _: &[u8],
-    _: Duration,
+    _: Option<Duration>,
+    _: bool,
+    _: bool,
+    _: &[u16],
     _: Duration,
 ) -> Result<(), Box<dyn Error>> {
     Err("current-pose hold currently requires Linux signal handling; run the AX build".into())
@@ -644,7 +684,10 @@ fn run_cycle(
     let mut emit = write_event;
     let mut bus =
         encoder_review::ReviewBus::new(raw_bus, encoder_review_enabled, stop, write_event);
-    emit(encoder_review::policy(encoder_review_enabled))?;
+    emit(encoder_review::policy(
+        encoder_review_enabled,
+        POSE_PAIR_REVIEW,
+    ))?;
     if let Some(sequence) = sequence {
         if profile == cycle::SequenceProfile::Default {
             if stay_standing {
@@ -741,6 +784,11 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
         .transpose()?;
     if !args.hold_current.is_empty() {
         hold::validate_ids(&args.hold_current)?;
+        hold::validate_recall(
+            &args.hold_current,
+            &args.hold_recall_positions,
+            args.hold_calibration_multiturn,
+        )?;
     }
     if !args.release.is_empty() {
         hold::validate_ids(&args.release)?;
@@ -757,7 +805,7 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
         if let Some(sequence) = &sequence {
             println!(
                 "{}",
-                serde_json::json!({"dry_run":true,"profile":cycle::motion_description(profile,speed,smooth),"pose_sequence":sequence, "stay_standing":args.stay_standing, "encoder_review":encoder_review::policy(args.supported_encoder_review),
+                serde_json::json!({"dry_run":true,"profile":cycle::motion_description(profile,speed,smooth),"pose_sequence":sequence, "stay_standing":args.stay_standing, "encoder_review":encoder_review::policy(args.supported_encoder_review, POSE_PAIR_REVIEW),
                 "finish":if args.stay_standing {"hold until signal or fault; release without return"} else {"timed dwell, return, release"},
                 "policy":"explicit profile bounds; continuous feedback and IMU guards; see profile and finish"})
             );
@@ -788,7 +836,7 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
         if !args.hold_current.is_empty() || !args.release.is_empty() {
             println!(
                 "{}",
-                serde_json::json!({"hold_current_ids":args.hold_current,"hold_ms":args.hold_ms,"release_ids":args.release,"dry_run":true,"policy":"preload captured raw positions; bounded hold; release on completion/error/signal; no EEPROM or gain writes"})
+                serde_json::json!({"hold_current_ids":args.hold_current,"hold_ms":args.hold_ms,"hold_supervised":args.hold_supervised,"recall_positions":args.hold_recall_positions,"calibration_multiturn":args.hold_calibration_multiturn,"encoder_review":encoder_review::hold_policy(args.hold_encoder_review, HOLD_REVIEW),"release_ids":args.release,"dry_run":true,"policy":"preload captured positions; supervised holds require live stdin heartbeat; release on completion/error/signal"})
             );
             return Ok(());
         }
@@ -918,7 +966,10 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
         return run_hold(
             &mut *port,
             &args.hold_current,
-            Duration::from_millis(args.hold_ms.ok_or("--hold-ms is required")?),
+            args.hold_ms.map(Duration::from_millis),
+            args.hold_encoder_review,
+            args.hold_calibration_multiturn,
+            &args.hold_recall_positions,
             timeout.min(Duration::from_millis(300)),
         );
     }
@@ -1308,9 +1359,57 @@ mod tests {
     }
 
     #[test]
+    fn calibration_dry_run_rejects_wrong_axis_set_and_noncanonical_saved_goals() {
+        let ids = "10,11,12,13,14,30,31,32,33,20,21,22,23,24";
+        for (axes, goals) in [("10", None), (ids, Some("32768,0,0,0,0,0,0,0,0,0,0,0,0,0"))] {
+            let mut argv = vec![
+                "servo-probe",
+                "--dry-run",
+                "--hold-current",
+                axes,
+                "--hold-supervised",
+                "--hold-encoder-review",
+                "--hold-calibration-multiturn",
+            ];
+            if let Some(words) = goals {
+                argv.extend(["--hold-recall-positions", words]);
+            }
+            assert!(run(Args::try_parse_from(argv).unwrap()).is_err());
+        }
+    }
+
+    #[test]
     fn hold_cli_is_explicit_bounded_and_exclusive() {
+        let supervised = Args::try_parse_from([
+            "servo-probe",
+            "--hold-current",
+            "10",
+            "--hold-supervised",
+            "--dry-run",
+        ])
+        .unwrap();
+        assert!(supervised.hold_supervised && supervised.hold_ms.is_none());
+        assert!(run(supervised).is_ok());
         for args in [
             vec!["servo-probe", "--hold-current", "10,20"],
+            vec!["servo-probe", "--hold-supervised"],
+            vec![
+                "servo-probe",
+                "--hold-current",
+                "10",
+                "--hold-ms",
+                "1000",
+                "--hold-supervised",
+            ],
+            vec!["servo-probe", "--hold-encoder-review"],
+            vec![
+                "servo-probe",
+                "--hold-current",
+                "10",
+                "--hold-ms",
+                "1000",
+                "--hold-encoder-review",
+            ],
             vec!["servo-probe", "--hold-ms", "20000"],
             vec!["servo-probe", "--hold-current", "10", "--hold-ms", "60001"],
             vec![
