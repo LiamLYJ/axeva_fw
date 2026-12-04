@@ -2,24 +2,15 @@
   "reference_project": "../axeva",
   "reference_commit": "ac91d2e3bc362bd3554c370444e5f72645d52036",
   "model_file": "src/mjlab_axeva/robot/axeva/robot.xml",
-  "model_sha256": "75e52612cea4698f08a3931006a8785f26a5c9fd78a0b63923c8f3fddd2d81dc",
   "home_file": "src/mjlab_axeva/robot/axeva_constants.py",
-  "home_sha256": "e963f2699eb532b1b1d7f46cb11710296f4c4aebc44c38f4ce926f6b30449fc9",
   "joint_order": "MJCF actuator element order; policy tensor ordering must be verified separately before inference integration",
   "servo": "HD-1910",
-  "limits_status": "simulation baseline, not physical calibration",
+  "limits_status": "In the second workbench A frame, each left/right leg pair shares the union of its simulation ranges. Board operating bounds and policy goal limits are specific to each servo.",
   "hardware_servo_ids": null,
   "physical_imu": null,
   "reference_transform": "Project/package identifiers renamed to axeva/Axeva/AXEVA; file content otherwise matches reference_commit.",
   "joint_range_source": {
-    "git_base_commit": "72e3d70572f76940d22081d329bccf14ee7998ac",
     "source_state": "working tree",
-    "model_sha256": "ecbf46ec7bb01ea8de67423f920b12cab80b59a56d07b0649adcf6ca13b79613",
-    "joints": [
-      "left_hip_pitch",
-      "left_knee",
-      "right_hip_pitch",
-      "right_knee"
-    ]
+    "joint_angle_reference": "operator_zero_at_A"
   }
 }

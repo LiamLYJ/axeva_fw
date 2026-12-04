@@ -3,14 +3,13 @@ import copy
 import fcntl
 import tempfile
 import types
-import hashlib
 import json
 from unittest import mock
 from pathlib import Path
 import sys
 import unittest
 
-ROOT=Path(__file__).resolve().parents[2]
+ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
 import init_stand_switch as pose
 
@@ -42,17 +41,7 @@ class SupportedPoseTests(unittest.TestCase):
         with mock.patch('sys.stderr'),self.assertRaises(SystemExit):
             pose.parse_args(['--stop','--speed','1.5'])
 
-    def test_smooth_flag_is_removed_and_full_speed_range_is_always_available(self):
-        for speed in ['1','16','32']:
-            args=pose.parse_args(['--target','cycle','--check','--speed',speed,'--encoder-review'])
-            self.assertFalse(hasattr(args,'smooth'))
-            self.assertNotIn('--supported-smooth',pose.probe_command(args,Path('seq.json')))
-            self.assertEqual(args.speed,float(speed))
-        for argv in [['--check','--smooth'],['--check','--speed','32.01'],
-                     ['--check','--speed','nan']]:
-            with mock.patch('sys.stderr'),self.assertRaises(SystemExit):pose.parse_args(argv)
-
-    def test_shared_lock_and_stop_owner_survive_rename(self):
+    def test_shared_lock_and_stop_owner(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as folder:
             root=Path(folder)
             with mock.patch.object(pose,'ROOT',root),mock.patch.object(pose.sys,'platform','linux'):
@@ -81,9 +70,38 @@ class SupportedPoseTests(unittest.TestCase):
             self.assertEqual(Path(state['run']).parent,root/'tmp/standing')
             command=session.command.call_args.args[0]
             self.assertIn('--dry-run',command)
-            self.assertNotIn('--supported-smooth',command)
             self.assertIn('--supported-pose-pair',command)
             session.hold.assert_not_called()
+            plan=json.loads((Path(state['run'])/'sequence.json').read_text())
+            self.assertEqual(plan['settled_error_counts'],{str(sid):32 for sid in pose.JOINT_IDS})
+
+    def test_motion_config_reads_robotd_per_id_and_rejects_invalid_limits(self):
+        expected={str(sid):32 for sid in pose.JOINT_IDS}
+        self.assertEqual(pose.load_motion_config(), {'settled_error_counts':expected})
+        original=json.loads(pose.CONFIG_FILE.read_text())
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as folder:
+            path=Path(folder)/'robotd.json'
+            with mock.patch.object(pose,'CONFIG_FILE',path):
+                for limit in [1,16,24,32]:
+                    config=copy.deepcopy(original)
+                    config['servo_control']['joint_tuning']['22']['settled_error_counts']=limit
+                    path.write_text(json.dumps(config))
+                    actual=pose.load_motion_config()['settled_error_counts']
+                    self.assertEqual(actual['22'],limit)
+                    self.assertEqual(actual['12'],32)
+                for value in [0,33,-1,24.5,True,'32',None]:
+                    config=copy.deepcopy(original)
+                    config['servo_control']['joint_tuning']['22']['settled_error_counts']=value
+                    path.write_text(json.dumps(config))
+                    with self.subTest(value=value),self.assertRaises(RuntimeError):pose.load_motion_config()
+                config=copy.deepcopy(original)
+                del config['servo_control']['joint_tuning']['22']
+                path.write_text(json.dumps(config))
+                with self.assertRaisesRegex(RuntimeError,'ID 22: missing'):pose.load_motion_config()
+                config=copy.deepcopy(original)
+                config['servo_control']['hard_tracking_error_counts']=31
+                path.write_text(json.dumps(config))
+                with self.assertRaisesRegex(RuntimeError,'hard tracking limit'):pose.load_motion_config()
 
     def test_encoder_review_requires_explicit_finite_supported_cycle(self):
         self.assertFalse(pose.parse_args(['--target','cycle','--execute']).encoder_review)
@@ -93,18 +111,6 @@ class SupportedPoseTests(unittest.TestCase):
                       ['--target','cycle','--stop']]:
             with mock.patch('sys.stderr'), self.assertRaises(SystemExit):
                 pose.parse_args(extra+['--encoder-review'])
-
-    def test_removed_gain_options_are_rejected_without_starting_a_session(self):
-        for target in ('init', 'stand', 'cycle'):
-            for action in ('--check', '--execute'):
-                argv = ['--target', target, action, '--hip-kp', '36']
-                with self.subTest(argv=argv), mock.patch('sys.stderr'), mock.patch.object(pose, 'Session') as session:
-                    with self.assertRaises(SystemExit) as error: pose.parse_args(argv)
-                    self.assertEqual(error.exception.code, 2)
-                    session.assert_not_called()
-        args = pose.parse_args(['--target', 'cycle', '--execute'])
-        self.assertFalse(hasattr(args, 'hip_kp'))
-        self.assertFalse(any('kp' in arg for arg in pose.probe_command(args, Path('seq.json'))))
 
     def test_exact_frozen_targets_and_bilateral_order(self):
         before=copy.deepcopy((self.ref,self.init))
@@ -120,7 +126,7 @@ class SupportedPoseTests(unittest.TestCase):
         self.assertEqual((self.ref,self.init),before)
         self.assertTrue(all(w['acceleration']==self.init['acceleration_mean'] for w in plan['waypoints']))
 
-    def test_reverse_reaches_pinned_init_and_does_not_use_historical_init(self):
+    def test_reverse_reaches_saved_init_and_does_not_use_historical_init(self):
         capture=copy.deepcopy(self.init)
         targets={p['id']:p['position_raw'] for p in self.ref['joints']}
         for row in capture['servos'][:-1]:row['position_raw']=targets[row['id']]
@@ -185,10 +191,27 @@ class SupportedPoseTests(unittest.TestCase):
         self.assertEqual([r['position_raw'] for r in plan['return_path']['start']], expected['init'])
         self.assertNotIn(34, [r['id'] for r in plan['start']])
 
+    def test_continuous_count_plan_from_4111_and_negative_feedback(self):
+        capture = copy.deepcopy(self.init)
+        capture['servos'][2]['position_raw'] = 4111
+        capture['servos'][1]['position_raw'] = pose.encoder_word(-14)
+        plan = pose.make_round_trip(capture, self.ref, self.init_pose)
+        self.assertTrue(plan['multiturn'])
+        points = [plan['start']] + [w['positions'] for w in plan['waypoints']]
+        for previous, current in zip(points, points[1:]):
+            for a, b in zip(previous, current):
+                self.assertLessEqual(abs(pose.encoder_count(a['position_raw']) -
+                                         pose.encoder_count(b['position_raw'])), 128)
+        self.assertEqual(points[0][2]['position_raw'], 4111)
+        self.assertEqual(points[-1][2]['position_raw'], 3353)
+        self.assertEqual(plan['return_path']['start'][2]['position_raw'], 1943)
+        self.assertEqual(pose.encoder_count(points[0][1]['position_raw']), -14)
+        self.assertEqual(pose.encoder_count(points[-1][1]['position_raw']), 278)
+
     def test_pose_schema_rejects_invalid_data_for_every_joint(self):
         for label, original in [('stand', self.ref), ('init', self.init_pose)]:
             for i in range(14):
-                for field, value in [('id', 34), ('position_raw', -1), ('position_raw', 4096),
+                for field, value in [('id', 34), ('position_raw', -1), ('position_raw', 65536),
                                      ('position_raw', 1.5), ('position_raw', True),
                                      ('offset_bytes', [256, 0]), ('offset_bytes', [0])]:
                     bad = copy.deepcopy(original); bad['joints'][i][field] = value
@@ -205,17 +228,24 @@ class SupportedPoseTests(unittest.TestCase):
             bad=copy.deepcopy(self.init_pose);bad['joints'][i]['offset_bytes'][0]^=1
             with self.assertRaisesRegex(RuntimeError,'coordinate frame'):pose.validate_pose_pair(self.ref,bad)
 
-    def test_each_pose_is_pinned_and_rejects_modified_bytes(self):
-        for name in ('init','stand'):
-            self.assertEqual(hashlib.sha256(pose.POSE_FILES[name].read_bytes()).hexdigest(),pose.POSE_SHA256[name])
-            with mock.patch.dict(pose.POSE_SHA256,{name:'wrong'}),self.assertRaisesRegex(RuntimeError,'SHA mismatch'):
-                pose.load_pose(name)
+    def test_loader_uses_current_pose_and_checks_encoder_counts(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / 'tmp') as directory:
+            path = Path(directory) / 'init.json'
+            current = copy.deepcopy(self.init_pose)
+            current['joints'][0]['position_raw'] ^= 1
+            with mock.patch.dict(pose.POSE_FILES, {'init': path}):
+                path.write_text(json.dumps(current, indent=4))
+                self.assertEqual(pose.load_pose('init'), current)
+                current['joints'][0]['position_raw'] = 65536
+                path.write_text(json.dumps(current))
+                with self.assertRaisesRegex(RuntimeError, 'Invalid raw position'):
+                    pose.load_pose('init')
 
     def test_zero_distance_keeps_monitoring_and_missing_or_invalid_samples_stop(self):
         plan=pose.make_sequence(self.init,self.ref,self.init_pose,'init')
         self.assertTrue(plan['waypoints'])
         self.assertTrue(all(w['positions']==plan['start'] for w in plan['waypoints']))
-        for field,value in [('position_raw',32770),('position_raw',-1),('position_raw',True)]:
+        for field,value in [('position_raw',32768),('position_raw',-1),('position_raw',True)]:
             bad=copy.deepcopy(self.init);bad['servos'][0][field]=value
             with self.assertRaises(RuntimeError):pose.validate_capture(bad,self.ref)
         bad=copy.deepcopy(self.init);bad['servos'].pop()

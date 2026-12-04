@@ -11,7 +11,7 @@ from unittest.mock import patch
 import unittest
 import zipfile
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('ax_drivers', ROOT / 'scripts/ax-drivers.py')
 drivers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(drivers)

@@ -21,14 +21,40 @@ import termios
 
 ROOT = Path(__file__).resolve().parents[1]
 POSE_FILES = {name: ROOT / f'calibration/{name}.json' for name in ('init', 'stand')}
-POSE_SHA256 = {'init': '0bf170c4f5c4a44594b4b7bd02836fbabfd032b707428cae1ffeccc519dc8945', 'stand': '2214ba658ce7b36c7af8d20ddc0fc677d4d84e88bbcb85137994d661114e65b9'}
 IDS = list(range(10, 15)) + list(range(20, 25)) + list(range(30, 35))
 JOINT_IDS = IDS[:-1]  # Mouth 34 is inspected but never armed.
+CONFIG_FILE = ROOT / "config/robotd.json"
 
 
 def require(condition: bool, reason: str) -> None:
     if not condition:
         raise RuntimeError(reason)
+
+
+def load_motion_config() -> dict:
+    config = json.loads(CONFIG_FILE.read_text())['servo_control']
+    tuning = config['joint_tuning']
+    limits = {}
+    for sid in JOINT_IDS:
+        require(str(sid) in tuning, f'ID {sid}: missing servo_control.joint_tuning entry')
+        limit = tuning[str(sid)]['settled_error_counts']
+        require(type(limit) is int and 1 <= limit <= 32,
+                f'ID {sid}: settled_error_counts must be an integer in 1..32')
+        require(limit <= config['hard_tracking_error_counts'],
+                f'ID {sid}: settled_error_counts exceeds robotd hard tracking limit')
+        limits[str(sid)] = limit
+    return {'settled_error_counts': limits}
+
+
+def encoder_count(raw: int) -> int:
+    require(type(raw) is int and 0 <= raw <= 65535 and raw != 0x8000,
+            'Invalid raw position')
+    return -(raw & 0x7fff) if raw & 0x8000 else raw
+
+
+def encoder_word(count: int) -> int:
+    require(-32767 <= count <= 32767, 'Encoder count outside signed register range')
+    return (0x8000 | -count) if count < 0 else count
 
 
 def validate_pose(pose: dict, name: str) -> None:
@@ -48,8 +74,7 @@ def validate_pose(pose: dict, name: str) -> None:
         require(isinstance(offset, list) and len(offset) == 2
                 and all(type(v) is int and 0 <= v <= 255 for v in offset), 'Invalid offset bytes')
     for row in rows:
-        require(type(row['position_raw']) is int and 0 <= row['position_raw'] <= 4095,
-                'Invalid raw position')
+        encoder_count(row['position_raw'])
     vector = pose['acceleration_reference_m_s2']
     require(len(vector) == 3 and all(type(v) in (int, float) and math.isfinite(v) for v in vector),
             'Invalid pose IMU reference')
@@ -61,9 +86,7 @@ def pose_offsets(pose: dict) -> dict[int, list[int]]:
 
 def load_pose(name: str) -> dict:
     require(name in POSE_FILES, 'Unknown pose name')
-    raw = POSE_FILES[name].read_bytes()
-    require(hashlib.sha256(raw).hexdigest() == POSE_SHA256[name], 'Pose reference SHA mismatch')
-    pose = json.loads(raw)
+    pose = json.loads(POSE_FILES[name].read_text(encoding='utf-8'))
     validate_pose(pose, name)
     return pose
 
@@ -88,8 +111,7 @@ def validate_capture(capture: dict, reference: dict) -> None:
     for servo in servos:
         require(servo['torque'] == servo['fault'] == 0, 'Capture is not torque-off/fault-free')
         require(servo['offset_bytes'] == offsets[servo['id']], 'Capture coordinate frame mismatch')
-        require(type(servo['position_raw']) is int and 0 <= servo['position_raw'] <= 4095,
-                'Invalid raw position')
+        encoder_count(servo['position_raw'])
     vectors = [capture['acceleration_mean'], capture['gyro_mean']]
     require(all(len(v) == 3 and all(math.isfinite(x) for x in v) for v in vectors), 'Invalid IMU vectors')
 
@@ -103,10 +125,10 @@ def checked_servo(data: dict, sid: int, offsets: dict) -> dict:
     require(r[31] == offsets.get(sid, [0, 0]), f'ID {sid}: coordinate offset changed; do not replay')
     position = data['position_raw']
     lo, hi = int.from_bytes(bytes(r[9][:2]), 'little'), int.from_bytes(bytes(r[9][2:]), 'little')
-    signed = -(position & 0x7fff) if position & 0x8000 else position
-    require(0 <= lo < hi <= 4095 and lo <= signed <= hi,
-            f'ID {sid}: encoder coordinate {signed} (wire {position}) outside active window {lo}..{hi}; '
-            'this is not a measured mechanical joint limit; check the coordinate calibration')
+    encoder_count(position)
+    require((lo, hi) == (0, 0) or 0 <= lo < hi <= 4095,
+            f'ID {sid}: invalid device window {lo}..{hi}')
+    require(r[55] == [1], f'ID {sid}: EEPROM must be locked for volatile multi-turn control')
     require(40 <= r[62][0] <= 85 and r[62][1] <= 60, f'ID {sid}: voltage/temperature rejected')
     return {'id': sid, 'position_raw': position, 'offset_bytes': r[31],
             'torque': 0, 'fault': 0, 'voltage_deci_v': r[62][0], 'temperature_c': r[62][1]}
@@ -217,7 +239,7 @@ class Session:
                 readings.append(checked_servo(json.loads(p.stdout), sid, offsets))
             rounds.append(readings)
         for i, sid in enumerate(IDS):
-            values = [r[i]['position_raw'] for r in rounds]
+            values = [encoder_count(r[i]['position_raw']) for r in rounds]
             require(max(values) - min(values) <= 4, f'ID {sid}: moving during capture')
         result = {'captured_at': dt.datetime.now().astimezone().isoformat(),
                   'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
@@ -330,7 +352,7 @@ class Session:
             controller_error = stderr_text or f'Controller exited with code {code} without an error event'
         if round_trip and code == 0 and not self.stopped and not cycle_complete:
             code = 1
-            controller_error = controller_error or 'Missing completion of the pinned init return'
+            controller_error = controller_error or 'Missing completion of the return to init'
         summary = {'target': target, 'target_reached': ready,
                    'standing_reached': ready and target == 'standing', 'exit_code': code, 'stop_requested': self.stopped,
                    'torque_off_confirmed': released, 'automatic_return': False,
@@ -450,8 +472,8 @@ def make_sequence(capture: dict, reference: dict, init: dict, target: str) -> di
     require(target in ('stand', 'init'), 'Unknown pose target')
     validate_capture(capture, reference)
     validate_pose_pair(reference, init)
-    start = [s['position_raw'] for s in capture['servos'][:-1]]
-    end = [s['position_raw'] for s in (reference if target == 'stand' else init)['joints']]
+    start = [encoder_count(s['position_raw']) for s in capture['servos'][:-1]]
+    end = [encoder_count(s['position_raw']) for s in (reference if target == 'stand' else init)['joints']]
     require(max(abs(b-a) for a,b in zip(start,end)) <= 1536,
                   'Supported path exceeds 1536-count displacement')
     if target == 'stand':
@@ -464,17 +486,16 @@ def make_sequence(capture: dict, reference: dict, init: dict, target: str) -> di
     previous = start
     for point, duration in zip(positions, durations):
         for a, b in zip(previous, point):
-            require(0 <= b <= 4095 and abs(b-a) <= 128
+            require(-32767 <= b <= 32767 and abs(b-a) <= 128
                           and abs(b-a)*1000 <= 50*duration,
                           'Supported segment exceeds existing range/delta/speed checks')
         previous = point
     require(previous == end, 'Path endpoint mismatch')
     require(2*sum(durations)+3000 <= 75000, 'Supported path exceeds 75s budget')
     a = capture['acceleration_mean']
-    return {'version':1, 'source':f'supported feet-clear target={target}; fresh={capture["captured_at"]}; '
-            f'stand_sha256={POSE_SHA256["stand"]}; init_sha256={POSE_SHA256["init"]}',
-            'start':[{'id':sid,'position_raw':p} for sid,p in zip(JOINT_IDS,start)],
-            'waypoints':[{'positions':[{'id':sid,'position_raw':p} for sid,p in zip(JOINT_IDS,point)],
+    return {'version':1, 'multiturn':True, 'source':f'supported feet-clear target={target}; fresh={capture["captured_at"]}',
+            'start':[{'id':sid,'position_raw':encoder_word(p)} for sid,p in zip(JOINT_IDS,start)],
+            'waypoints':[{'positions':[{'id':sid,'position_raw':encoder_word(p)} for sid,p in zip(JOINT_IDS,point)],
                           'duration_ms':duration,'acceleration':list(a)}
                          for point,duration in zip(positions,durations)],
             'hold_ms':3000,'acceleration_start':list(a),'gyro_bias':list(capture['gyro_mean'])}
@@ -548,6 +569,7 @@ def main() -> int:
     for name in ('servo-probe','imu-probe'):
         require(os.access(args.binary_dir/name,os.X_OK),f'Missing executable {args.binary_dir/name}')
     ref,init=load_pose_pair()
+    motion_config=load_motion_config()
     with lock.open('a+') as handle:
         fcntl.flock(handle,fcntl.LOCK_EX|fcntl.LOCK_NB)
         run=base/(dt.datetime.now().strftime('supported-%Y%m%d-%H%M%S')+f'-{os.getpid()}')
@@ -560,6 +582,7 @@ def main() -> int:
             capture=session.capture(args.binary_dir,args.port,ref,run)
             plan=(make_round_trip(capture,ref,init) if args.target=='cycle'
                   else make_sequence(capture,ref,init,args.target))
+            plan.update(motion_config)
             plan['source'] += f'; supported_encoder_review={args.encoder_review}; speed_multiplier={args.speed}; smooth=True'
             sequence=run/'sequence.json';sequence.write_text(json.dumps(plan,indent=2)+'\n')
             command=probe_command(args, sequence)
@@ -569,7 +592,8 @@ def main() -> int:
                 print('Checks passed. No servo targets or torque written.',flush=True)
                 return 0
             step_limit=8
-            print(f'Movement speed: {args.speed:g}x; smooth=True; max step {step_limit} counts; tracking and hold unchanged.', flush=True)
+            print(f'Movement speed: {args.speed:g}x; smooth=True; max step {step_limit} counts; '
+                  f'per-ID settled tolerances {plan["settled_error_counts"]}; hard limit 32 counts; settle wait 300 ms.', flush=True)
             if args.target=='cycle':
                 print('Moving to stand, holding 3s, then returning to saved init and releasing.',flush=True)
             else:

@@ -7,10 +7,10 @@ use crate::{
     config::{BoardConfig, ServoControlConfig},
     hold::{self, Bus},
 };
-use axeva_core::hd1910::{self, feedback, position, torque};
+use axeva_core::hd1910::{self, feedback, status, torque};
 #[cfg(target_os = "linux")]
 use axeva_core::{
-    hd1910::{reg, status},
+    hd1910::reg,
     imu::ImuSample,
     io::{Result as IoResult, RobotIo, Sensors},
     model::{JOINT_LIMITS, JOINT_NAMES, NUM_JOINTS},
@@ -24,14 +24,11 @@ use serde::Deserialize;
 #[cfg(target_os = "linux")]
 use serialport::{ClearBuffer, SerialPort};
 #[cfg(target_os = "linux")]
+use std::{error::Error, fs, path::Path};
 use std::{
-    error::Error,
-    f64::consts::PI,
-    fs,
-    path::Path,
+    io,
     time::{Duration, Instant},
 };
-use std::{f64::consts::TAU, io};
 
 #[cfg(target_os = "linux")]
 #[derive(Deserialize)]
@@ -49,6 +46,7 @@ struct Calibration {
 struct JointZeroReference {
     #[serde(default)]
     signs_measured: bool,
+    method: String,
 }
 
 #[cfg(target_os = "linux")]
@@ -166,7 +164,7 @@ impl Calibration {
         hold::validate_ids(&calibration.joints.each_ref().map(|joint| joint.id))?;
         for (joint, name) in calibration.joints.iter().zip(JOINT_NAMES) {
             if joint.name != name
-                || !(0..=i32::from(position::MAX)).contains(&joint.zero_count)
+                || !(-i32::from(i16::MAX)..=i32::from(i16::MAX)).contains(&joint.zero_count)
                 || !matches!(joint.sign, -1 | 1)
             {
                 return Err(
@@ -183,9 +181,12 @@ impl Calibration {
             || !self
                 .joint_zero_reference
                 .as_ref()
-                .is_some_and(|r| r.signs_measured)
+                .is_some_and(|r| r.signs_measured && r.method == "operator_zero_at_A")
         {
-            return Err("board control requires a calibrated configuration and measured signs for all joints".into());
+            return Err(
+                "board control requires second-A calibration and measured signs for all joints"
+                    .into(),
+            );
         }
         let mut ranges = Vec::with_capacity(NUM_JOINTS);
         for (index, joint) in self.joints.iter().enumerate() {
@@ -234,6 +235,7 @@ pub struct BoardIo {
     last_imu_at: Instant,
     last_joints: Option<([f64; NUM_JOINTS], Instant)>,
     control: BoardControl,
+    last_released_review: Option<Instant>,
 }
 
 #[cfg(target_os = "linux")]
@@ -264,9 +266,9 @@ impl BoardIo {
             timeout,
             max_reply_bytes: settings.max_servo_reply_bytes.get(),
         };
+        let mut last_released_review = None;
         for joint in &calibration.joints {
-            let feedback = servos.read_register(joint.id, feedback::START, feedback::BYTES)?;
-            servo_position(&feedback, joint.id)?;
+            servos.read_released_position(joint.id, &mut last_released_review)?;
             if let Some(offset) = joint.offset_bytes {
                 let actual =
                     servos.read_register(joint.id, reg::POSITION_OFFSET, hd1910::WORD_BYTES)?;
@@ -318,6 +320,7 @@ impl BoardIo {
             last_imu_at,
             last_joints: None,
             control,
+            last_released_review,
         })
     }
 
@@ -371,24 +374,23 @@ impl RobotIo for BoardIo {
     fn read(&mut self) -> IoResult<Sensors> {
         let mut positions = [0.0; NUM_JOINTS];
         for (index, joint) in self.calibration.joints.iter().enumerate() {
-            let bytes = self
-                .servos
-                .read_register(joint.id, feedback::START, feedback::BYTES)?;
             let raw = if self.control.armed() {
+                let bytes =
+                    self.servos
+                        .read_register(joint.id, feedback::START, feedback::BYTES)?;
                 self.control.read_position(index, &bytes)?
             } else {
-                servo_position(&bytes, joint.id)?
+                self.servos
+                    .read_released_position(joint.id, &mut self.last_released_review)?
             };
-            positions[index] = feedback_angle(raw, joint.zero_count, joint.sign);
+            positions[index] = self.control.feedback_angle(index, raw);
         }
         let now = Instant::now();
         let velocities = self
             .last_joints
             .map_or([0.0; NUM_JOINTS], |(previous, at)| {
                 let dt = now.duration_since(at).as_secs_f64();
-                std::array::from_fn(|i| {
-                    ((positions[i] - previous[i] + PI).rem_euclid(TAU) - PI) / dt
-                })
+                std::array::from_fn(|i| (positions[i] - previous[i]) / dt)
             });
         let imu = self.read_imu()?;
         self.last_joints = Some((positions, now));
@@ -454,7 +456,29 @@ impl ServoBus {
         self.transact(id, &request, usize::from(count))
     }
 
+    fn read_released_position(
+        &mut self,
+        id: u8,
+        last_review: &mut Option<Instant>,
+    ) -> io::Result<u16> {
+        let request = hd1910::read_packet(id, feedback::START, feedback::BYTES);
+        read_released_position(id, last_review, Instant::now, std::thread::sleep, || {
+            self.transact_status(id, &request, usize::from(feedback::BYTES))
+        })
+    }
+
     fn transact(&mut self, id: u8, request: &[u8], reply_bytes: usize) -> io::Result<Vec<u8>> {
+        let (reply, params) = self.transact_status(id, request, reply_bytes)?;
+        check_reply_status(id, reply)?;
+        Ok(params)
+    }
+
+    fn transact_status(
+        &mut self,
+        id: u8,
+        request: &[u8],
+        reply_bytes: usize,
+    ) -> io::Result<(u8, Vec<u8>)> {
         let serial_error = |error: serialport::Error| io::Error::other(error);
         self.port.clear(ClearBuffer::Input).map_err(serial_error)?;
         let deadline = Instant::now() + self.timeout;
@@ -476,19 +500,8 @@ impl ServoBus {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(error),
             }
-            if let Some((reply, params)) = hd1910::find_reply(&raw, id, request, reply_bytes) {
-                if reply != status::OK {
-                    let kind = if reply == status::MAGNETIC_ENCODER_ERROR {
-                        io::ErrorKind::InvalidData
-                    } else {
-                        io::ErrorKind::Other
-                    };
-                    return Err(io::Error::new(
-                        kind,
-                        format!("ID {id} reply status {reply:#04x}"),
-                    ));
-                }
-                return Ok(params);
+            if let Some(reply) = hd1910::find_reply(&raw, id, request, reply_bytes) {
+                return Ok(reply);
             }
         }
         Err(io::Error::new(
@@ -498,7 +511,125 @@ impl ServoBus {
     }
 }
 
+fn check_reply_status(id: u8, reply: u8) -> io::Result<()> {
+    match reply {
+        status::OK => Ok(()),
+        status::MAGNETIC_ENCODER_ERROR => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("ID {id} reply status {reply:#04x}"),
+        )),
+        _ => Err(io::Error::other(format!(
+            "ID {id} reply status {reply:#04x}"
+        ))),
+    }
+}
+
+// Passive reads only. The deadline includes all serial reads and spacing, and is
+// shorter than the board's standard IMU-gap guard. The guard still runs normally.
+const RELEASED_RECHECK_SPACING: Duration = Duration::from_millis(20);
+const RELEASED_REVIEW_LIMIT: Duration = Duration::from_millis(100);
+const MAX_RELEASED_RECHECKS: usize = 4;
+
+fn read_released_position(
+    id: u8,
+    last_review: &mut Option<Instant>,
+    now: impl Fn() -> Instant,
+    mut wait: impl FnMut(Duration),
+    mut read: impl FnMut() -> io::Result<(u8, Vec<u8>)>,
+) -> io::Result<u16> {
+    let start = now();
+    let elapsed = || now().duration_since(start);
+    let deadline = |attempt| {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("ID {id}: released encoder review deadline at recheck {attempt}"),
+        )
+    };
+    let mut healthy = 0;
+    let mut initial = (0, 0);
+    for attempt in 0..=MAX_RELEASED_RECHECKS {
+        if attempt > 0 {
+            if elapsed() + RELEASED_RECHECK_SPACING >= RELEASED_REVIEW_LIMIT {
+                return Err(deadline(attempt));
+            }
+            wait(RELEASED_RECHECK_SPACING);
+            if elapsed() >= RELEASED_REVIEW_LIMIT {
+                return Err(deadline(attempt));
+            }
+        }
+        let (reply, bytes) = read().inspect_err(|error| {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event":"released_feedback_read_error", "id":id, "attempt":attempt,
+                    "elapsed_ms":elapsed().as_millis(), "error":error.to_string(),
+                })
+            );
+        })?;
+        let position = check_reply_status(id, reply).and_then(|()| servo_position(&bytes, id));
+        let magnetic_only = bytes.len() == usize::from(feedback::BYTES)
+            && bytes[feedback::TORQUE] == torque::DISABLED
+            && (reply | bytes[feedback::FAULT]) == status::MAGNETIC_ENCODER_ERROR;
+        if attempt > 0 || position.is_err() {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event":"released_encoder_feedback", "id":id, "attempt":attempt,
+                    "elapsed_ms":elapsed().as_millis(), "reply_status":reply, "bytes":bytes.len(),
+                    "torque":bytes.get(feedback::TORQUE), "fault_register":bytes.get(feedback::FAULT),
+                    "position_raw":bytes.get(feedback::POSITION..feedback::POSITION+2).map(|w| u16::from_le_bytes([w[0], w[1]])),
+                    "healthy":position.is_ok(), "magnetic_only":magnetic_only,
+                })
+            );
+        }
+        if attempt > 0 && elapsed() >= RELEASED_REVIEW_LIMIT {
+            return Err(deadline(attempt));
+        }
+        match position {
+            Ok(raw) if attempt == 0 => return Ok(raw),
+            Ok(raw) => {
+                healthy += 1;
+                if healthy == 2 {
+                    eprintln!(
+                        "{}",
+                        serde_json::json!({
+                            "event":"released_encoder_recovered", "id":id, "reply_status":initial.0,
+                            "fault_register":initial.1, "healthy_reads":healthy, "rechecks":attempt,
+                            "elapsed_ms":elapsed().as_millis(), "position_raw":raw,
+                        })
+                    );
+                    return Ok(raw);
+                }
+            }
+            Err(error) if !magnetic_only => return Err(error),
+            Err(_) => {
+                healthy = 0;
+                if attempt == 0 {
+                    if last_review
+                        .is_some_and(|last| start.duration_since(last) < Duration::from_secs(1))
+                    {
+                        return Err(io::Error::other(format!(
+                            "ID {id}: repeated released encoder fault 0x02 within one second"
+                        )));
+                    }
+                    *last_review = Some(start);
+                    initial = (reply, bytes[feedback::FAULT]);
+                }
+            }
+        }
+    }
+    Err(io::Error::other(format!(
+        "ID {id}: released encoder review did not yield two consecutive healthy frames in {MAX_RELEASED_RECHECKS} rechecks"
+    )))
+}
+
 fn servo_position(bytes: &[u8], id: u8) -> io::Result<u16> {
+    if bytes.len() != usize::from(feedback::BYTES) {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!("ID {id}: incomplete servo feedback"),
+        ));
+    }
     if bytes[feedback::TORQUE] != torque::DISABLED || bytes[feedback::FAULT] != 0 {
         let kind = if bytes[feedback::TORQUE] == torque::DISABLED
             && bytes[feedback::FAULT] == hd1910::status::MAGNETIC_ENCODER_ERROR
@@ -520,13 +651,6 @@ fn servo_position(bytes: &[u8], id: u8) -> io::Result<u16> {
         bytes[feedback::POSITION],
         bytes[feedback::POSITION + 1],
     ]))
-}
-
-fn feedback_angle(raw: u16, zero_count: i32, sign: i8) -> f64 {
-    let count = hd1910::sign_magnitude(raw, position::SIGN_BIT);
-    let turn = i32::from(position::COUNTS_PER_TURN);
-    let delta = (count - zero_count + turn / 2).rem_euclid(turn) - turn / 2;
-    f64::from(sign) * f64::from(delta) * TAU / f64::from(turn)
 }
 
 #[cfg(target_os = "linux")]
@@ -651,11 +775,163 @@ mod tests {
         assert!(tipped[1] < 0.0);
     }
 
+    fn packet(reply: u8, torque: u8, fault: u8, position: u16) -> (u8, Vec<u8>) {
+        let mut bytes = vec![0; usize::from(feedback::BYTES)];
+        bytes[feedback::TORQUE] = torque;
+        bytes[feedback::FAULT] = fault;
+        bytes[feedback::POSITION..feedback::POSITION + 2].copy_from_slice(&position.to_le_bytes());
+        (reply, bytes)
+    }
+
+    fn run_reads(
+        id: u8,
+        last_review: &mut Option<Instant>,
+        start: Instant,
+        frames: impl IntoIterator<Item = io::Result<(u8, Vec<u8>)>>,
+    ) -> io::Result<u16> {
+        let clock = std::cell::Cell::new(start);
+        let mut frames = frames.into_iter();
+        let result = read_released_position(
+            id,
+            last_review,
+            || clock.get(),
+            |delay| {
+                assert_eq!(delay, RELEASED_RECHECK_SPACING);
+                clock.set(clock.get() + delay);
+            },
+            || frames.next().expect("unexpected extra UART read"),
+        );
+        assert!(
+            frames.next().is_none(),
+            "did not consume expected input packet"
+        );
+        result
+    }
+
     #[test]
-    fn signed_feedback_crosses_wrap_without_an_angle_step() {
-        assert_eq!(feedback_angle(0x8001, 0, 1), -TAU / 4096.0);
-        assert_eq!(feedback_angle(4095, 0, 1), -TAU / 4096.0);
-        assert_eq!(feedback_angle(1, 0, -1), -TAU / 4096.0);
+    fn released_magnetic_fault_returns_only_consecutive_fresh_healthy_reads() {
+        let now = Instant::now();
+        for (reply, fault) in [(2, 0), (0, 2), (2, 2)] {
+            let mut last = None;
+            let packets = [
+                packet(reply, 0, fault, 999),
+                packet(0, 0, 0, 42),
+                packet(0, 0, 0, 43),
+            ];
+            assert_eq!(run_reads(14, &mut last, now, packets.map(Ok)).unwrap(), 43);
+            assert_eq!(last, Some(now));
+        }
+        let packets = [
+            packet(2, 0, 0, 999),
+            packet(0, 0, 0, 10),
+            packet(0, 0, 2, 888),
+            packet(0, 0, 0, 23),
+            packet(0, 0, 0, 24),
+        ];
+        assert_eq!(run_reads(14, &mut None, now, packets.map(Ok)).unwrap(), 24);
+    }
+
+    #[test]
+    fn released_review_fails_closed_on_torque_mixed_faults_and_transport_errors() {
+        let now = Instant::now();
+        let bad_packet = || {
+            vec![
+                Ok(packet(2, 1, 0, 111)),
+                Ok(packet(0, 1, 2, 111)),
+                Ok(packet(2, 0, 4, 111)),
+                Ok(packet(3, 0, 0, 111)),
+                Ok(packet(0, 0, 6, 111)),
+                Ok((2, vec![])),
+                Ok((0, vec![])),
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid transport input",
+                )),
+                Err(io::ErrorKind::TimedOut.into()),
+            ]
+        };
+        for error in bad_packet() {
+            let mut last = None;
+            assert!(run_reads(14, &mut last, now, [error]).is_err());
+            assert_eq!(last, None);
+        }
+        for error in bad_packet() {
+            assert!(run_reads(14, &mut None, now, [Ok(packet(2, 0, 0, 0)), error]).is_err());
+        }
+    }
+
+    #[test]
+    fn released_review_requires_two_clean_frames_before_both_limits() {
+        let packets = [
+            packet(2, 0, 0, 0),
+            packet(0, 0, 2, 0),
+            packet(2, 0, 2, 0),
+            packet(2, 0, 0, 0),
+            packet(0, 0, 0, 9),
+        ];
+        assert!(
+            run_reads(14, &mut None, Instant::now(), packets.map(Ok))
+                .unwrap_err()
+                .to_string()
+                .contains("consecutive")
+        );
+        let now = Instant::now();
+        // Oversleeping before a retry must not issue another UART request.
+        let clock = std::cell::Cell::new(now);
+        let mut packets = [Ok(packet(2, 0, 0, 0))].into_iter();
+        let result = read_released_position(
+            14,
+            &mut None,
+            || clock.get(),
+            |_| clock.set(now + RELEASED_REVIEW_LIMIT),
+            || packets.next().unwrap(),
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        // A healthy confirmation returned too late is never used.
+        clock.set(now);
+        let mut packets = [packet(2, 0, 0, 0), packet(0, 0, 0, 9), packet(0, 0, 0, 10)].into_iter();
+        let result = read_released_position(
+            14,
+            &mut None,
+            || clock.get(),
+            |delay| clock.set(clock.get() + delay),
+            || {
+                let p = packets.next().unwrap();
+                if packets.len() == 0 {
+                    clock.set(now + RELEASED_REVIEW_LIMIT);
+                }
+                Ok(p)
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn released_review_quiet_period_covers_all_ids_but_allows_a_later_incident() {
+        let now = Instant::now();
+        let mut last = Some(now);
+        assert_eq!(
+            run_reads(14, &mut last, now, [Ok(packet(0, 0, 0, 77))]).unwrap(),
+            77
+        );
+        assert!(
+            run_reads(
+                31,
+                &mut last,
+                now + Duration::from_millis(999),
+                [Ok(packet(0, 0, 2, 99))]
+            )
+            .is_err()
+        );
+        let packets = [
+            packet(0, 0, 2, 88),
+            packet(0, 0, 0, 44),
+            packet(0, 0, 0, 45),
+        ];
+        assert_eq!(
+            run_reads(31, &mut last, now + Duration::from_secs(1), packets.map(Ok)).unwrap(),
+            45
+        );
     }
 
     #[test]

@@ -24,7 +24,7 @@ pub struct HoldSettings {
     pub release_retry_delay_ms: u64,
 }
 
-fn packaged_hold_settings() -> &'static HoldSettings {
+pub(super) fn packaged_hold_settings() -> &'static HoldSettings {
     #[derive(Deserialize)]
     struct Config {
         servo_control: ServoControl,
@@ -80,7 +80,7 @@ pub(super) fn count(raw: u16) -> i32 {
     sign_magnitude(raw, position::SIGN_BIT)
 }
 
-fn wire_count(value: i32) -> u16 {
+pub(super) fn wire_count(value: i32) -> u16 {
     let magnitude = value.unsigned_abs() as u16;
     if value < 0 {
         magnitude | 0x8000
@@ -358,7 +358,7 @@ pub(super) fn capture_with_settings(
     capture_positions(bus, ids, stop, settings, false)
 }
 
-fn capture_positions(
+pub(super) fn capture_positions(
     bus: &mut impl Bus,
     ids: &[u8],
     stop: &impl Fn() -> bool,
@@ -416,8 +416,10 @@ fn capture_positions(
 const RECALL_IDS: [u8; 14] = [10, 11, 12, 13, 14, 30, 31, 32, 33, 20, 21, 22, 23, 24];
 const RECALL_STEP: u16 = 4;
 const SINGLE_TURN_RECALL_MAX_DISTANCE: u16 = 1536;
-// A loaded position-PD joint can have a steady error after all goals are latched.
 const RECALL_FOLLOW_COUNTS: u32 = 16;
+const HOLD_TRACKING_COUNTS: u16 = 32;
+// Leave room for the next command step within the existing tracking guard.
+const CALIBRATION_FOLLOW_COUNTS: u32 = (HOLD_TRACKING_COUNTS - RECALL_STEP) as u32;
 
 pub(super) fn validate_recall(ids: &[u8], goals: &[u16], multiturn: bool) -> Result<()> {
     if multiturn && ids != RECALL_IDS {
@@ -625,7 +627,7 @@ fn mixed_position(bus: &mut impl Bus, target: Target, free: bool) -> Result<u16>
         // Use one strict runtime block during preparation; a prior fixed pose's
         // transient-encoder review cannot qualify a new motion start.
         let raw = bytes(bus, target.id, feedback::START, feedback::BYTES)?;
-        let sample = decode_feedback(&raw, target, 32)?;
+        let sample = decode_feedback(&raw, target, HOLD_TRACKING_COUNTS)?;
         if sample.goal_position != target.position {
             return Err(format!("ID {}: prior hold goal changed", target.id).into());
         }
@@ -745,21 +747,18 @@ pub(super) fn run_to(
     run_in_mode(bus, ids, duration, goals, stop, next_command, emit, false)
 }
 
-pub(super) fn run_calibration(
-    bus: &mut impl Bus,
-    ids: &[u8],
-    goals: &[u16],
-    stop: impl Fn() -> bool,
-    next_command: Option<&dyn Fn() -> Option<AxisCommand>>,
-    mut emit: impl FnMut(Value) -> Result<()>,
-) -> Result<()> {
-    if next_command.is_none() {
-        return Err("multi-turn calibration requires the supervised 14-axis workbench".into());
-    }
-    validate_recall(ids, goals, true)?;
-    let mut changed = Vec::new();
-    let mut captured = false;
-    let outcome = (|| {
+#[derive(Default)]
+pub(super) struct MultiturnLimits {
+    changed: Vec<(u8, Vec<u8>)>,
+}
+
+impl MultiturnLimits {
+    pub(super) fn select(
+        &mut self,
+        bus: &mut impl Bus,
+        ids: &[u8],
+        stop: &impl Fn() -> bool,
+    ) -> Result<()> {
         for &id in ids {
             check_stop(&stop)?;
             check_device_mode(bus, id)?;
@@ -783,7 +782,7 @@ pub(super) fn run_calibration(
                 let before = count(word(bus, id, reg::PRESENT_POSITION)?);
                 // HLS_2 uses 0/0 for multi-turn absolute position. Lock=1 selects volatile changes.
                 // Remember the original before writing: a lost ACK can follow a successful write.
-                changed.push((id, original));
+                self.changed.push((id, original));
                 bus.write(id, reg::MIN_POSITION, &[0; 4])?;
                 device_limits(bus, id, packaged_hold_settings(), true)?;
                 let after = count(word(bus, id, reg::PRESENT_POSITION)?);
@@ -792,6 +791,52 @@ pub(super) fn run_calibration(
                 }
             }
         }
+        Ok(())
+    }
+
+    pub(super) fn restore(&mut self, bus: &mut impl Bus) -> Result<()> {
+        let mut errors = Vec::new();
+        for (id, original) in self.changed.drain(..).rev() {
+            let restore = (|| -> Result<()> {
+                if bytes(bus, id, reg::TORQUE_ENABLE, 1)? != [torque::DISABLED]
+                    || bytes(bus, id, reg::EEPROM_LOCK, 1)? != [servo::lock::LOCKED]
+                {
+                    return Err("torque off and EEPROM lock required to restore limits".into());
+                }
+                let write = bus.write(id, reg::MIN_POSITION, &original);
+                if bytes(bus, id, reg::MIN_POSITION, servo::POSITION_LIMITS_BYTES)? != original {
+                    return Err(format!("limit restoration not confirmed ({write:?})").into());
+                }
+                Ok(())
+            })();
+            if let Err(error) = restore {
+                errors.push(format!("ID {id}: {error}"));
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join(", ").into())
+        }
+    }
+}
+
+pub(super) fn run_calibration(
+    bus: &mut impl Bus,
+    ids: &[u8],
+    goals: &[u16],
+    stop: impl Fn() -> bool,
+    next_command: Option<&dyn Fn() -> Option<AxisCommand>>,
+    mut emit: impl FnMut(Value) -> Result<()>,
+) -> Result<()> {
+    if next_command.is_none() {
+        return Err("multi-turn calibration requires the supervised 14-axis workbench".into());
+    }
+    validate_recall(ids, goals, true)?;
+    let mut limits = MultiturnLimits::default();
+    let mut captured = false;
+    let outcome = (|| {
+        limits.select(bus, ids, &stop)?;
         run_in_mode(
             bus,
             ids,
@@ -808,24 +853,7 @@ pub(super) fn run_calibration(
             true,
         )
     })();
-    let mut errors = Vec::new();
-    for (id, original) in changed.into_iter().rev() {
-        let restore = (|| -> Result<()> {
-            if bytes(bus, id, reg::TORQUE_ENABLE, 1)? != [torque::DISABLED]
-                || bytes(bus, id, reg::EEPROM_LOCK, 1)? != [servo::lock::LOCKED]
-            {
-                return Err("torque off and EEPROM lock required to restore limits".into());
-            }
-            let write = bus.write(id, reg::MIN_POSITION, &original);
-            if bytes(bus, id, reg::MIN_POSITION, servo::POSITION_LIMITS_BYTES)? != original {
-                return Err(format!("limit restoration not confirmed ({write:?})").into());
-            }
-            Ok(())
-        })();
-        if let Err(error) = restore {
-            errors.push(format!("ID {id}: {error}"));
-        }
-    }
+    let restored = limits.restore(bus);
     if let Err(error) = &outcome {
         // Early failures precede the inner hold's release event. Confirm the
         // hardware state independently before the UI reports a released robot.
@@ -835,10 +863,9 @@ pub(super) fn run_calibration(
             emit(json!({"event":"released","ids":ids,"torque_off_confirmed":true,"hold_error":error.to_string()}))?;
         }
     }
-    if !errors.is_empty() {
-        let message = errors.join(", ");
-        emit(json!({"event":"calibration_restore_failed","error":message}))?;
-        return Err(message.into());
+    if let Err(error) = restored {
+        emit(json!({"event":"calibration_restore_failed","error":error.to_string()}))?;
+        return Err(error);
     }
     outcome
 }
@@ -902,7 +929,16 @@ fn run_in_mode(
         let mut rounds = 0_u64;
         let mut last_progress = Instant::now();
         let mut fixed = goals.is_empty();
-        let arrival_tolerance = if multiturn { RECALL_FOLLOW_COUNTS } else { 4 };
+        let arrival_tolerance = if multiturn {
+            u32::from(HOLD_TRACKING_COUNTS)
+        } else {
+            4
+        };
+        let follow_tolerance = if multiturn {
+            CALIBRATION_FOLLOW_COUNTS
+        } else {
+            RECALL_FOLLOW_COUNTS
+        };
         let expired = || duration.is_some_and(|d| start.elapsed() >= d);
         let mut free_ids = Vec::new();
         let mut settled = false;
@@ -994,7 +1030,8 @@ fn run_in_mode(
                         "voltage_deci_v":voltage,"temperature_c":temperature,"fault":status::OK,"torque":torque::DISABLED}));
                     continue;
                 }
-                let (position, voltage, temperature) = bus.hold_reading(*target, 32, fixed)?;
+                let (position, voltage, temperature) =
+                    bus.hold_reading(*target, HOLD_TRACKING_COUNTS, fixed)?;
                 max_error = max_error.max(count(position).abs_diff(count(target.position)));
                 readings.push(json!({"id":target.id,"position_raw":position,"target_raw":target.position,"error_counts":count(position)-count(target.position),"voltage_deci_v":voltage,"temperature_c":temperature,"fault":status::OK,"torque":torque::ENABLED}));
             }
@@ -1023,7 +1060,7 @@ fn run_in_mode(
             // Once calibration recall has arrived, use the ordinary fixed hold and
             // its per-axis tracking/fault checks. The travel watchdog is for transit.
             if !(goals.is_empty() || (multiturn && fixed)) {
-                if recall.progress < recall.distance && max_error <= RECALL_FOLLOW_COUNTS {
+                if recall.progress < recall.distance && max_error <= follow_tolerance {
                     recall.advance(bus, &mut targets, &goals, &stop)?;
                     last_progress = Instant::now();
                 } else if recall.progress == recall.distance && max_error <= arrival_tolerance {
@@ -2188,6 +2225,123 @@ mod tests {
         assert_eq!(rounds.get(), 3);
         assert!(result.unwrap_err().is::<StopRequested>());
         assert_eq!(bus.regs[&30][0x28], torque::DISABLED);
+    }
+
+    // Model a position-PD residual that develops after preload, at the next monitor scan.
+    struct LoadedJointBus {
+        bus: Mock,
+        residual: i32,
+    }
+    impl Bus for LoadedJointBus {
+        fn read(&mut self, id: u8, register: u8, count: u8) -> Result<Vec<u8>> {
+            self.bus.read(id, register, count)
+        }
+        fn write(&mut self, id: u8, register: u8, bytes: &[u8]) -> Result<()> {
+            self.bus.write(id, register, bytes)
+        }
+        fn hold_reading(
+            &mut self,
+            target: Target,
+            tolerance: u16,
+            fixed: bool,
+        ) -> Result<(u16, u8, u8)> {
+            if target.id == 30 {
+                let measured = wire_count(count(target.position) + self.residual);
+                self.bus.regs.get_mut(&30).unwrap()[0x38..0x3a]
+                    .copy_from_slice(&measured.to_le_bytes());
+            }
+            self.bus.hold_reading(target, tolerance, fixed)
+        }
+    }
+
+    #[test]
+    fn calibration_recalls_continue_with_loaded_joint_residual() {
+        let (bus, pose) = live_recall_fixture();
+        let mut bus = LoadedJointBus { bus, residual: 17 };
+        let first = [wire_count(-12); 14];
+        let second = SavedPose {
+            positions: [60; 14],
+            ..pose
+        };
+        let next = Cell::new(None);
+        let stop = Cell::new(false);
+        let mut arrivals = 0;
+        let mut holds = 0;
+        let result = run_in_mode(
+            &mut bus,
+            &RECALL_IDS,
+            Some(Duration::from_secs(6)),
+            &first,
+            || stop.get(),
+            Some(&|| next.take()),
+            |event| {
+                match event["event"].as_str().unwrap() {
+                    "returning" => {
+                        assert!(
+                            event["servos"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .all(|row| row["error_counts"].as_i64().unwrap().abs()
+                                    <= i64::from(HOLD_TRACKING_COUNTS))
+                        );
+                    }
+                    "recall_started" => assert_eq!(event["rearmed_ids"], json!([])),
+                    "recall_arrived" => arrivals += 1,
+                    "holding" => {
+                        let row = &event["servos"][5];
+                        assert_eq!(row["id"], 30);
+                        assert_eq!(row["error_counts"], 17);
+                        holds += 1;
+                        if holds == 1 {
+                            assert_eq!(row["target_raw"], first[5]);
+                            next.set(Some(AxisCommand::Recall(second)));
+                        } else {
+                            assert_eq!(row["target_raw"], second.positions[5]);
+                            stop.set(true);
+                        }
+                    }
+                    _ => {}
+                }
+                Ok(())
+            },
+            true,
+        );
+        let error = result.unwrap_err();
+        assert!(error.is::<StopRequested>(), "{error}");
+        assert_eq!((holds, arrivals), (2, 1));
+        for id in RECALL_IDS {
+            let torque_writes: Vec<_> = bus
+                .bus
+                .writes
+                .iter()
+                .filter(|(sid, reg, _)| *sid == id && *reg == reg::TORQUE_ENABLE)
+                .map(|(_, _, v)| v.clone())
+                .collect();
+            assert_eq!(torque_writes, [vec![1], vec![0]]);
+        }
+    }
+
+    #[test]
+    fn calibration_recall_still_releases_above_tracking_guard() {
+        let (bus, _) = live_recall_fixture();
+        let mut bus = LoadedJointBus { bus, residual: 33 };
+        let result = run_in_mode(
+            &mut bus,
+            &RECALL_IDS,
+            Some(Duration::from_secs(1)),
+            &[32; 14],
+            || false,
+            Some(&|| None),
+            |_| Ok(()),
+            true,
+        );
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains("ID 30") && error.contains("33") && error.contains("32"),
+            "{error}"
+        );
+        assert!(bus.bus.regs.values().all(|r| r[0x28] == 0));
     }
 
     #[test]

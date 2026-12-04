@@ -10,7 +10,7 @@ a fake sampling executable, and standalone QMI8658A/HD-1910 probes. Read README.
 - Taught encoder poses and expected offsets are stored in calibration/. Model-radian
   zero/sign mapping, measured travel limits and the estimated IMU mounting rotation
   for on-board policy control are stored in calibration/robot-calibration.json.
-  Model zero counts are estimated from the taught stand pose and the training reference.
+  Model zero counts and directions come from the second workbench A and signed B/C calibration.
   Consult docs/ax650n-hardware.md and docs/servo-pc-bringup.md for verified hardware facts.
   Do not infer servo registers from XL330 defaults or the BAM model's sts3215 identifier.
 - Use standard Linux UART/termios, i2c-dev and spidev interfaces for hardware access.
@@ -20,4 +20,4 @@ a fake sampling executable, and standalone QMI8658A/HD-1910 probes. Read README.
 - Do not restore optional services or ML dependencies until explicitly requested.
 
 - USB driver packaging lives in drivers/ax650n and scripts/ax-drivers.py; keep vendor checksums pinned.
-  Run python3 -m unittest discover -s scripts/tests for packaging changes. Never commit tmp/ artifacts or credentials.
+  Run python3 -m unittest discover -s tests for packaging changes. Never commit tmp/ artifacts or credentials.

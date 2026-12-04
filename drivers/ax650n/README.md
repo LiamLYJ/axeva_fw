@@ -66,7 +66,7 @@ its `tmp/`. Run preparation on AX there. Keep `ch341/LICENSE` with the source.
 Offline tool regression tests:
 
 ```sh
-python3 -m unittest discover -s scripts/tests -v
+python3 -m unittest discover -s tests -v
 ```
 
 The maintained tool has also rebuilt all three modules from the locked sources on

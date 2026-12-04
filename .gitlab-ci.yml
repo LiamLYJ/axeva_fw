@@ -21,3 +21,11 @@ test:
     - rustup component add rustfmt
     - cargo fmt --all --check
     - cargo test --workspace --locked
+
+python-tests:
+  stage: test
+  tags:
+    - axeva
+  image: public.ecr.aws/docker/library/python:3.12-slim-bookworm
+  script:
+    - python3 -m unittest discover -s tests

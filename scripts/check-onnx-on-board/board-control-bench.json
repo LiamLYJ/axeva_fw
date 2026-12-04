@@ -1,6 +1,6 @@
 {
-  "policy_goal_max_rad": {
-    "30": 0.5235987755982988
+  "policy_goal_min_rad": {
+    "30": -0.39269908169872414
   },
   "run": {
     "robotd": "bin/robotd",

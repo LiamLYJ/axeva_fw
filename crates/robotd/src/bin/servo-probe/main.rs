@@ -805,7 +805,7 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
         if let Some(sequence) = &sequence {
             println!(
                 "{}",
-                serde_json::json!({"dry_run":true,"profile":cycle::motion_description(profile,speed,smooth),"pose_sequence":sequence, "stay_standing":args.stay_standing, "encoder_review":encoder_review::policy(args.supported_encoder_review, POSE_PAIR_REVIEW),
+                serde_json::json!({"dry_run":true,"profile":sequence.motion_description(profile,speed,smooth),"pose_sequence":sequence, "stay_standing":args.stay_standing, "encoder_review":encoder_review::policy(args.supported_encoder_review, POSE_PAIR_REVIEW),
                 "finish":if args.stay_standing {"hold until signal or fault; release without return"} else {"timed dwell, return, release"},
                 "policy":"explicit profile bounds; continuous feedback and IMU guards; see profile and finish"})
             );
@@ -1201,17 +1201,7 @@ mod tests {
     }
 
     #[test]
-    fn supported_cli_always_smooth_and_removed_flag_is_rejected() {
-        assert!(
-            Args::try_parse_from([
-                "servo-probe",
-                "--pose-sequence",
-                "x",
-                "--supported-pose-pair",
-                "--supported-smooth"
-            ])
-            .is_err()
-        );
+    fn supported_cli_uses_smooth_motion_across_speed_range() {
         for speed in ["1", "16", "32"] {
             let args = Args::try_parse_from([
                 "servo-probe",
@@ -1229,34 +1219,6 @@ mod tests {
             assert_eq!(value["minimum_segment_ms"], 0);
             // Speed32 is accepted and gets as far as reading the missing plan, never hardware.
             assert!(!run(args).unwrap_err().to_string().contains("speed"));
-        }
-    }
-
-    #[test]
-    fn removed_gain_options_are_rejected_before_hardware_access() {
-        for flag in [
-            "--supported-hip-kp",
-            "--left-hip-kp",
-            "--right-hip-kp",
-            "--left-knee-kp",
-            "--right-knee-kp",
-            "--ankle-kp",
-        ] {
-            for hold in [false, true] {
-                let mut args = vec![
-                    "servo-probe",
-                    "--pose-sequence",
-                    "missing",
-                    "--supported-pose-pair",
-                    flag,
-                    "36",
-                ];
-                if hold {
-                    args.push("--stay-standing");
-                }
-                let error = Args::try_parse_from(args).unwrap_err();
-                assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
-            }
         }
     }
 

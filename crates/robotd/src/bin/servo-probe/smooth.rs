@@ -1,5 +1,6 @@
 //! Monotone C1 cubic interpolation of unchanged taught waypoints.
 //! Units: encoder counts and milliseconds. Endpoint velocities are zero.
+use super::hold::{count, wire_count};
 use std::error::Error;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub const TICK_MS: u64 = 10;
@@ -17,9 +18,7 @@ impl Path {
         if points.len() < 2
             || durations_ms.len() + 1 != points.len()
             || n == 0
-            || points
-                .iter()
-                .any(|p| p.len() != n || p.iter().any(|x| *x > 4095))
+            || points.iter().any(|p| p.len() != n || p.contains(&0x8000))
             || durations_ms.iter().any(|d| !d.is_finite() || *d <= 0.0)
         {
             return Err("invalid smooth path dimensions/range/duration".into());
@@ -28,8 +27,8 @@ impl Path {
         for i in 1..points.len() - 1 {
             let (h0, h1) = (durations_ms[i - 1], durations_ms[i]);
             for j in 0..n {
-                let d0 = (f64::from(points[i][j]) - f64::from(points[i - 1][j])) / h0;
-                let d1 = (f64::from(points[i + 1][j]) - f64::from(points[i][j])) / h1;
+                let d0 = (f64::from(count(points[i][j])) - f64::from(count(points[i - 1][j]))) / h0;
+                let d1 = (f64::from(count(points[i + 1][j])) - f64::from(count(points[i][j]))) / h1;
                 // Weighted harmonic mean: flat sections/reversals get zero velocity.
                 if d0 * d1 > 0.0 {
                     let (w0, w1) = (2.0 * h1 + h0, h1 + 2.0 * h0);
@@ -45,8 +44,8 @@ impl Path {
     }
     pub fn value(&self, i: usize, j: usize, u: f64) -> f64 {
         let (a, b) = (
-            f64::from(self.points[i][j]),
-            f64::from(self.points[i + 1][j]),
+            f64::from(count(self.points[i][j])),
+            f64::from(count(self.points[i + 1][j])),
         );
         let (u2, u3) = (u * u, u * u * u);
         let h = self.durations_ms[i];
@@ -60,7 +59,7 @@ impl Path {
             return self.points[i + 1].clone();
         }
         (0..self.points[i].len())
-            .map(|j| self.value(i, j, u).round() as u16)
+            .map(|j| wire_count(self.value(i, j, u).round() as i32))
             .collect()
     }
     /// Slow virtual time when the denser step cap binds; never skip ahead to catch up.
@@ -70,7 +69,7 @@ impl Path {
             self.positions(i, v)
                 .iter()
                 .zip(previous)
-                .all(|(a, b)| a.abs_diff(*b) <= MAX_STEP)
+                .all(|(a, b)| count(*a).abs_diff(count(*b)) <= u32::from(MAX_STEP))
         };
         let next = if fits(desired) {
             desired
@@ -94,7 +93,7 @@ mod tests {
         for (p, d) in [
             (vec![], vec![]),
             (vec![vec![0]], vec![]),
-            (vec![vec![0], vec![4096]], vec![10.0]),
+            (vec![vec![0], vec![0x8000]], vec![10.0]),
             (vec![vec![0], vec![1, 2]], vec![10.0]),
             (vec![vec![0], vec![1]], vec![f64::NAN]),
             (vec![vec![0], vec![1]], vec![0.0]),

@@ -65,7 +65,8 @@ The `robotd`, `imu-probe`, and `servo-probe` binaries all go to
 ## Deploying the standalone probes and pose commands
 
 Copy the repository layout to `/root/axeva_fw/` on the board. Keep the scripts
-and `calibration/` from the same version. By default, `init_stand_switch.py` uses
+and `calibration/` from the same version, and deploy `config/robotd.json` for
+the pose replay tracking tolerance. By default, `init_stand_switch.py` uses
 `servo-probe` and `imu-probe` from `bin/`. `servo-status-audit.py` uses that
 location as well. Stop pose control and verify that servo torque is off before updating.
 
@@ -158,7 +159,8 @@ sends all 14 position targets on each tick.
 
 By default, `robotd` reads the HD-1910 servos on `/dev/ttyS1` and samples the
 QMI8658A on `/dev/i2c-0`. Start with the servos healthy and torque off. Keep
-the robot still while the controller measures the stationary gyro bias.
+the robot still during the startup IMU check. The calibrated sensor-frame gyro
+bias takes precedence over the startup mean. The ready event reports its source.
 
     mkdir -p tmp
     ./bin/robotd --board-control \
@@ -167,6 +169,35 @@ the robot still while the controller measures the stationary gyro bias.
       --calibration /path/to/measured-calibration.json \
       --command-socket tmp/robotd.sock --ticks 1000
 
+For a real-board calibration check with torque off, stop other UART and IMU
+readers and use a fresh private socket directory. This example runs 1,000
+inferences with the installed calibration selected by `config/robotd.json`.
+Run from `/root/axeva_fw` on the AX board. The shell leaves the socket without
+a command sender.
+
+```sh
+mkdir -p tmp/standing
+run_dir=$(mktemp -d tmp/calibration-check.XXXXXX)
+flock -n tmp/standing/stand.lock ./bin/robotd --board-control \
+  --config config/robotd.json --onnx policy.onnx \
+  --ort-library "$PWD/lib/libonnxruntime.so.1.23.2" \
+  --command-socket "$run_dir/command.sock" --ticks 1000 --print-every 1 \
+  >"$run_dir/samples.jsonl" 2>"$run_dir/events.log"
+```
+
+`board_control_ready` reports the verified offset count and gyro-bias source.
+A passive run has `control.command_stale=true` and `control.write_us=null` on
+every tick. Readback can report a valid position outside the configured travel;
+arming additionally checks each starting position against its usable interval.
+When a complete torque-off frame reports only magnetic encoder status 0x02,
+the controller re-reads the same ID at 20 ms intervals. It requires two consecutive
+healthy frames within four rechecks and 100 ms. Only the last clean position is used.
+The event log records the original reply and each recheck (attempt zero is the
+original frame), including wire status, fault register and torque. Incomplete
+or mixed-error feedback, a transport error, an expired review, or a second
+incident within one second stops the run. Powered feedback and arming retain
+their strict checks.
+
 The socket uses the JSON format above. Refresh valid commands within 500 ms
 during control. `--ticks` is optional. On a command timeout, servo I/O failure,
 tracking error, IMU guard trip, or stop signal, the controller requests torque
@@ -174,17 +205,18 @@ release and reads back the torque state. If a bus fault prevents confirmation,
 the program reports the affected servo IDs.
 
 The calibration must set `status` to `calibrated` and
-`joint_zero_reference.signs_measured` to `true`, and provide measured
+`joint_zero_reference.signs_measured` to `true`, use the `operator_zero_at_A`
+method, and provide configured
 `safe_range_rad` and `offset_bytes` for all 14 axes. The controller verifies
-the servo offset registers and checks feedback against measured travel limits.
+the servo offset registers and checks feedback against configured travel limits.
 It clamps policy targets to the intersection of the simulated range,
-measured range, and optional `policy_goal_range_rad`, then approaches them
-in steps. ID 22 retains its previous +90° policy goal ceiling while its
-simulation range is ±120°. `servo_control.joint_tuning` in
+configured operating range, and optional `policy_goal_range_rad`, then approaches them
+in steps. ID 22 accepts feedback at 923–3400 counts and policy goals at
+1324–3400 counts before the command margin. `servo_control.joint_tuning` in
 `config/robotd.json` provides `max_goal_step_counts` and `settled_error_counts`
 for each calibrated servo ID. ID 30 uses 1 and 20, respectively. The other axes use
 4 and 16. Each axis uses its own step limit. Its settled-error tolerance must
-be smaller than `servo_control.hard_tracking_error_counts`. The measured travel
+be smaller than `servo_control.hard_tracking_error_counts`. The configured travel
 must map to a continuous encoder interval within 0–4095.
 
 `config/robotd.json` sets the loop rate, logging interval, command limits, serial
@@ -200,7 +232,7 @@ The test uses these files under `/root/axeva_fw` on the board.
 - The matching ARM64 binary at `bin/robotd`. Install the verified
   `"$probe_stage/robotd"` into `bin/` alongside the probes. See
   [probe deployment](#probe-deployment).
-- The trained model as `policy.onnx`, with input `obs[1,51]` and output
+- A policy trained with the second-A joint axes and HOME as `policy.onnx`, with input `obs[1,51]` and output
   `actions[1,14]`. Supply it separately because Git ignores `*.onnx` files.
 - The matching [runtime config](../config/robotd.json), the robot's
   [measured calibration](../calibration/robot-calibration.json), and both files
@@ -222,8 +254,8 @@ bash /root/axeva_fw/scripts/check-onnx-on-board/run-board-control.sh
 ```
 
 The launcher sends `{"vx": 0.05, "vy": 0.0, "wz": 0.0}` over a per-run Unix
-datagram socket with a default refresh interval of 75 ms. It applies a +30° policy target cap
-for neck servo ID 30 and starts the 20-second timer after the first complete
+datagram socket with a default refresh interval of 75 ms. It sets the neck ID 30 policy minimum to −22.5° (1901 counts)
+in the second-A frame and starts the 20-second timer after the first complete
 14-axis write. The default startup timeout is 8 seconds. Pass a bench JSON
 path as the first argument to select a different test configuration. Relative
 paths resolve from the firmware directory.
@@ -239,11 +271,6 @@ writes files with a `manual-<timestamp>` prefix under `tmp/board-control/`.
   `torque_off_confirmed: true`.
 - `.calibration.json` is the effective calibration for the run, including the
   bench target cap.
-
-The supported AX650N test on 2026-11-25 recorded 997 complete 14-axis writes
-over 20.02 s, about 49.75 Hz. Independent readback confirmed torque off on all
-14 axes after the run. Thirteen axes moved 42–371 encoder counts, and left
-ankle ID 14 moved 1 count.
 
 ### systemd service
 

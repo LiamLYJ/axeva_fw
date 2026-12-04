@@ -6,6 +6,7 @@ use axeva_core::qmi8658::SensorSample;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     error::Error,
     thread,
     time::{Duration, Instant},
@@ -26,9 +27,11 @@ fn readings_settled(readings: &[Value]) -> bool {
         && readings.iter().all(|j| {
             j["id"]
                 .as_u64()
-                .filter(|id| *id <= u64::from(servo::MAX_UNICAST_ID))
-                .zip(j["error_counts"].as_i64())
-                .is_some_and(|(_id, error)| error.unsigned_abs() <= u64::from(SETTLED_LIMIT))
+                .is_some_and(|id| id <= u64::from(servo::MAX_UNICAST_ID))
+                && j["error_counts"]
+                    .as_i64()
+                    .zip(j["settled_limit_counts"].as_u64())
+                    .is_some_and(|(error, limit)| error.unsigned_abs() <= limit)
         })
 }
 
@@ -64,6 +67,10 @@ pub struct Waypoint {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sequence {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settled_error_counts: BTreeMap<u8, u16>,
+    #[serde(default)]
+    pub multiturn: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_path: Option<ReturnPath>,
     pub version: u8,
@@ -203,7 +210,7 @@ fn smooth_path(points: Vec<Vec<u16>>, durations: Vec<u64>, speed: f64) -> Result
             let delta = p[0]
                 .iter()
                 .zip(&p[1])
-                .map(|(a, b)| a.abs_diff(*b))
+                .map(|(a, b)| hold::count(*a).abs_diff(hold::count(*b)))
                 .max()
                 .unwrap_or(0);
             travel_steps(
@@ -237,7 +244,44 @@ impl Sequence {
     pub fn plans(&self) -> Result<Vec<Plan>> {
         self.plans_with_profile(SequenceProfile::Default)
     }
+    pub fn motion_description(&self, profile: SequenceProfile, speed: f64, smooth: bool) -> Value {
+        let mut description = motion_description(profile, speed, smooth);
+        description["settled_limit_counts"] = json!(
+            self.settled_error_counts
+                .values()
+                .copied()
+                .max()
+                .unwrap_or(SETTLED_LIMIT)
+        );
+        description["settled_error_counts"] = json!(self.settled_error_counts);
+        description
+    }
     pub fn plans_with_profile(&self, profile: SequenceProfile) -> Result<Vec<Plan>> {
+        if !self.settled_error_counts.is_empty() {
+            if profile != SequenceProfile::SupportedPosePair {
+                return Err(
+                    "custom tracking tolerance requires the supported pose-pair profile".into(),
+                );
+            }
+            if self.settled_error_counts.len() != self.start.len()
+                || self
+                    .start
+                    .iter()
+                    .any(|p| !self.settled_error_counts.contains_key(&p.id))
+                || self
+                    .settled_error_counts
+                    .values()
+                    .any(|limit| !(1..=TRACKING_LIMIT).contains(limit))
+            {
+                return Err(
+                    "settled_error_counts must contain every controlled ID with a limit in 1..=32"
+                        .into(),
+                );
+            }
+        }
+        if self.multiturn && profile != SequenceProfile::SupportedPosePair {
+            return Err("multi-turn sequences require the supported pose-pair profile".into());
+        }
         let (max_points, max_ms, max_distance) = match profile {
             SequenceProfile::Default => (8, 45_000, 1024),
             SequenceProfile::SupportedPosePair => (14, 75_000, 1536),
@@ -270,7 +314,7 @@ impl Sequence {
                 acceleration_standing: w.acceleration,
                 gyro_bias: self.gyro_bias,
             };
-            plan.validate()?;
+            plan.validate_in_mode(self.multiturn)?;
             total += w.duration_ms * 2; // bounded above by Plan::validate
             start = w.positions.clone();
             acceleration = w.acceleration;
@@ -282,13 +326,13 @@ impl Sequence {
         // No reversal/overshoot on the outward leg: return is explicit and separate.
         let end = &plans.last().unwrap().standing;
         for (j, (a, b)) in self.start.iter().zip(end).enumerate() {
-            if a.position_raw.abs_diff(b.position_raw) > max_distance {
+            if hold::count(a.position_raw).abs_diff(hold::count(b.position_raw)) > max_distance {
                 return Err("sequence exceeds cumulative joint displacement".into());
             }
-            let direction = (i32::from(b.position_raw) - i32::from(a.position_raw)).signum();
+            let direction = (hold::count(b.position_raw) - hold::count(a.position_raw)).signum();
             for p in &plans {
                 let delta =
-                    i32::from(p.standing[j].position_raw) - i32::from(p.start[j].position_raw);
+                    hold::count(p.standing[j].position_raw) - hold::count(p.start[j].position_raw);
                 if delta != 0 && delta.signum() != direction {
                     return Err("sequence reverses a joint before the return leg".into());
                 }
@@ -309,6 +353,8 @@ impl Sequence {
             return Err("pinned return path requires supported pose-pair profile".into());
         }
         let sequence = Self {
+            settled_error_counts: self.settled_error_counts.clone(),
+            multiturn: self.multiturn,
             version: 1,
             source: self.source.clone(),
             start: path.start.clone(),
@@ -371,6 +417,10 @@ fn angle(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 impl Plan {
     pub fn validate(&self) -> Result<()> {
+        self.validate_in_mode(false)
+    }
+
+    fn validate_in_mode(&self, multiturn: bool) -> Result<()> {
         let ids: Vec<_> = self.start.iter().map(|p| p.id).collect();
         hold::validate_ids(&ids)?;
         if self.version != 1
@@ -388,11 +438,14 @@ impl Plan {
             return Err("pose-cycle duration is outside the bounded range".into());
         }
         for (a, b) in self.start.iter().zip(&self.standing) {
-            let delta = u64::from(a.position_raw.abs_diff(b.position_raw));
+            let delta =
+                u64::from(hold::count(a.position_raw).abs_diff(hold::count(b.position_raw)));
             if a.id != b.id
                 || !matches!(a.id,10..=14|20..=24|30..=33)
-                || a.position_raw > position::MAX
-                || b.position_raw > position::MAX
+                || a.position_raw == 0x8000
+                || b.position_raw == 0x8000
+                || (!multiturn
+                    && (a.position_raw > position::MAX || b.position_raw > position::MAX))
                 || delta > 128
                 || delta * 1000 > 50 * self.rise_ms
                 || delta * 1000 > 50 * self.return_ms
@@ -417,8 +470,9 @@ impl Plan {
     }
 }
 fn interpolate(start: u16, end: u16, step: u64, steps: u64) -> u16 {
-    (f64::from(start) + (f64::from(end) - f64::from(start)) * step as f64 / steps as f64).round()
-        as u16
+    let a = f64::from(hold::count(start));
+    let b = f64::from(hold::count(end));
+    hold::wire_count((a + (b - a) * step as f64 / steps as f64).round() as i32)
 }
 fn check_imu(
     plan: &Plan,
@@ -446,6 +500,7 @@ fn check_imu(
     )
 }
 struct Runner<'a, B, F, S, E> {
+    settled_limits: BTreeMap<u8, u16>,
     bus: &'a mut B,
     plan: &'a Plan,
     profile: SequenceProfile,
@@ -510,13 +565,13 @@ impl<B: Bus, F: FnMut() -> Result<SensorSample>, S: Fn() -> bool, E: FnMut(Value
                 );
             }
             let position = feedback.position;
-            let error = position.abs_diff(t.position);
+            let error = hold::count(position).abs_diff(hold::count(t.position)) as u16;
             worst = worst.max(error);
             readings.push(
                 json!({"id":t.id,"position_raw":position,"target_raw":t.position,
-                "command_raw":command,"goal_readback_raw":feedback.goal_position,"command_error_counts":i32::from(position)-i32::from(command),
-                "error_counts":i32::from(position)-i32::from(t.position),
-                "settled_limit_counts":SETTLED_LIMIT,"voltage_deci_v":feedback.voltage,
+                "command_raw":command,"goal_readback_raw":feedback.goal_position,"command_error_counts":hold::count(position)-hold::count(command),
+                "error_counts":hold::count(position)-hold::count(t.position),
+                "settled_limit_counts":self.settled_limits.get(&t.id).copied().unwrap_or(SETTLED_LIMIT),"voltage_deci_v":feedback.voltage,
                 "temperature_c":feedback.temperature,"fault":status::OK,"torque":torque::ENABLED,
                 "load_deci_percent":feedback.load_deci_percent,"phase_current_raw":feedback.phase_current_raw,
                 "runtime_kp":feedback.runtime_kp,"runtime_kd":feedback.runtime_kd,
@@ -544,7 +599,9 @@ impl<B: Bus, F: FnMut() -> Result<SensorSample>, S: Fn() -> bool, E: FnMut(Value
                     .as_i64()
                     .unwrap_or_default()
                     .unsigned_abs()
-                    > u64::from(SETTLED_LIMIT)
+                    > j["settled_limit_counts"]
+                        .as_u64()
+                        .unwrap_or(u64::from(SETTLED_LIMIT))
             })
             .cloned()
             .collect();
@@ -565,8 +622,8 @@ impl<B: Bus, F: FnMut() -> Result<SensorSample>, S: Fn() -> bool, E: FnMut(Value
         let progress = (self.segment as f64 + fraction) / self.segments as f64;
         (self.emit)(json!({"event":"tracking_failure", "phase":phase,
             "elapsed_ms":self.started.elapsed().as_millis(), "fraction":progress,
-            "segment_index":self.segment, "settled_limit_counts":SETTLED_LIMIT,
-            "right_knee_settled_limit_counts":SETTLED_LIMIT,
+            "segment_index":self.segment, "settled_limit_counts":self.settled_limits.values().copied().max().unwrap_or(SETTLED_LIMIT),
+            "right_knee_settled_limit_counts":self.settled_limits.get(&23).copied().unwrap_or(SETTLED_LIMIT),
             "hard_limit_counts":TRACKING_LIMIT, "waited_ms":waited_ms, "joints":joints}))?;
         Err(format!("joint tracking failed to settle within per-joint limits during {phase}; {details}; waited {waited_ms} ms; commanded path {:.2}%; progression stopped", progress * 100.0).into())
     }
@@ -581,7 +638,7 @@ impl<B: Bus, F: FnMut() -> Result<SensorSample>, S: Fn() -> bool, E: FnMut(Value
         let distance = begins
             .iter()
             .zip(end)
-            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .map(|(a, b)| u64::from(hold::count(*a).abs_diff(hold::count(*b))))
             .max()
             .unwrap_or(0);
         let steps = travel_steps(self.profile, duration_ms, distance, self.speed);
@@ -613,9 +670,9 @@ impl<B: Bus, F: FnMut() -> Result<SensorSample>, S: Fn() -> bool, E: FnMut(Value
             for ((t, &begin), &goal) in targets.iter_mut().zip(&begins).zip(end) {
                 self.alive()?;
                 let next = interpolate(begin, goal, step, steps);
-                if next < t.min
-                    || next > t.max
-                    || t.position.abs_diff(next) > self.profile.step_limit(self.speed)
+                if !t.contains(next)
+                    || hold::count(t.position).abs_diff(hold::count(next))
+                        > u32::from(self.profile.step_limit(self.speed))
                 {
                     return Err(format!("ID {}: interpolation step/range rejected", t.id).into());
                 }
@@ -679,7 +736,10 @@ impl<B: Bus, F: FnMut() -> Result<SensorSample>, S: Fn() -> bool, E: FnMut(Value
             }
             for (t, &next) in targets.iter_mut().zip(&positions) {
                 self.alive()?;
-                if next < t.min || next > t.max || t.position.abs_diff(next) > smooth::MAX_STEP {
+                if !t.contains(next)
+                    || hold::count(t.position).abs_diff(hold::count(next))
+                        > u32::from(smooth::MAX_STEP)
+                {
                     return Err(format!("ID {}: smooth step/range rejected", t.id).into());
                 }
                 if next != t.position {
@@ -749,12 +809,14 @@ pub fn run<
     run_path(
         bus,
         std::slice::from_ref(plan),
+        false,
         None,
         json!(plan),
         Finish::ReturnAfter(plan.hold_ms),
         SequenceProfile::Default,
         1.0,
         false,
+        BTreeMap::new(),
         sense,
         stop,
         emit,
@@ -885,25 +947,40 @@ pub fn run_profiled_sequence_with_motion<
         return Err("pinned return path requires a finite cycle".into());
     }
     let description = json!({"kind":if stay_standing {"persistent_standing"} else {"sequence"},
-        "source":sequence.source,"profile":motion_description(profile,speed,smooth),
+        "source":sequence.source,"profile":sequence.motion_description(profile,speed,smooth),
         "standing":plans.last().unwrap().standing,"sequence":sequence});
-    run_path(
-        bus,
-        &plans,
-        returning.as_deref(),
-        description,
-        if stay_standing {
-            Finish::HoldUntilStopped
-        } else {
-            Finish::ReturnAfter(sequence.hold_ms)
-        },
-        profile,
-        speed,
-        smooth,
-        sense,
-        stop,
-        emit,
-    )
+    let ids: Vec<_> = sequence.start.iter().map(|p| p.id).collect();
+    let mut limits = hold::MultiturnLimits::default();
+    let mut emit = emit;
+    let outcome = (|| {
+        if sequence.multiturn {
+            limits.select(bus, &ids, &stop)?;
+        }
+        run_path(
+            bus,
+            &plans,
+            sequence.multiturn,
+            returning.as_deref(),
+            description,
+            if stay_standing {
+                Finish::HoldUntilStopped
+            } else {
+                Finish::ReturnAfter(sequence.hold_ms)
+            },
+            profile,
+            speed,
+            smooth,
+            sequence.settled_error_counts.clone(),
+            sense,
+            &stop,
+            &mut emit,
+        )
+    })();
+    if let Err(error) = limits.restore(bus) {
+        emit(json!({"event":"calibration_restore_failed","error":error.to_string()}))?;
+        return Err(error);
+    }
+    outcome
 }
 
 #[derive(Clone, Copy)]
@@ -919,12 +996,14 @@ fn run_path<
 >(
     bus: &mut B,
     plans: &[Plan],
+    multiturn: bool,
     return_plans: Option<&[Plan]>,
     description: Value,
     finish: Finish,
     profile: SequenceProfile,
     speed: f64,
     smooth: bool,
+    settled_limits: BTreeMap<u8, u16>,
     sense: F,
     stop: S,
     emit: E,
@@ -941,6 +1020,7 @@ fn run_path<
     };
     let started = Instant::now();
     let mut r = Runner {
+        settled_limits,
         bus,
         plan,
         profile,
@@ -957,14 +1037,19 @@ fn run_path<
         segments: plans.len(),
     };
     let ids: Vec<_> = plan.start.iter().map(|p| p.id).collect();
-    let mut targets = hold::capture(r.bus, &ids, &r.stop)?;
+    let mut targets = if multiturn {
+        hold::capture_positions(r.bus, &ids, &r.stop, hold::packaged_hold_settings(), true)?
+    } else {
+        hold::capture(r.bus, &ids, &r.stop)?
+    };
     for ((t, a), b) in targets.iter().zip(&plan.start).zip(&plan.standing) {
-        if t.position.abs_diff(a.position_raw) > 4
-            || b.position_raw < t.min
-            || b.position_raw > t.max
-            || t.position.abs_diff(b.position_raw) > 128
-            || u64::from(t.position.abs_diff(b.position_raw)) * 1000 > 50 * plan.rise_ms
-            || u64::from(t.position.abs_diff(b.position_raw)) * 1000 > 50 * plan.return_ms
+        if hold::count(t.position).abs_diff(hold::count(a.position_raw)) > 4
+            || !t.contains(b.position_raw)
+            || hold::count(t.position).abs_diff(hold::count(b.position_raw)) > 128
+            || u64::from(hold::count(t.position).abs_diff(hold::count(b.position_raw))) * 1000
+                > 50 * plan.rise_ms
+            || u64::from(hold::count(t.position).abs_diff(hold::count(b.position_raw))) * 1000
+                > 50 * plan.return_ms
         {
             return Err(format!(
                 "ID {}: starting pose changed or path outside bounds; recapture before moving",
@@ -980,14 +1065,14 @@ fn run_path<
     }
     for p in plans.iter().chain(returning) {
         for (t, (start, goal)) in targets.iter().zip(p.start.iter().zip(&p.standing)) {
-            if start.position_raw < t.min || start.position_raw > t.max {
+            if !t.contains(start.position_raw) {
                 return Err(format!(
                     "ID {}: return/start waypoint outside read-back limits",
                     t.id
                 )
                 .into());
             }
-            if goal.position_raw < t.min || goal.position_raw > t.max {
+            if !t.contains(goal.position_raw) {
                 return Err(format!("ID {}: waypoint outside read-back limits", t.id).into());
             }
         }
@@ -1125,7 +1210,7 @@ fn run_path<
         }
         r.dwell(&targets, 0.0, 500, "returned")?;
         (r.emit)(
-            json!({"event":"cycle_complete","elapsed_ms":started.elapsed().as_millis(),"returned_to_start":return_plans.is_none(),"return_reference_reached":return_plans.is_some(),"tracking_tolerance_counts":SETTLED_LIMIT,"right_knee_tracking_tolerance_counts":SETTLED_LIMIT}),
+            json!({"event":"cycle_complete","elapsed_ms":started.elapsed().as_millis(),"returned_to_start":return_plans.is_none(),"return_reference_reached":return_plans.is_some(),"tracking_tolerance_counts":r.settled_limits.values().copied().max().unwrap_or(SETTLED_LIMIT),"settled_error_counts":r.settled_limits,"right_knee_tracking_tolerance_counts":r.settled_limits.get(&23).copied().unwrap_or(SETTLED_LIMIT)}),
         )?;
         Ok(())
     })();
@@ -1281,6 +1366,122 @@ mod tests {
         }
     }
 
+    #[test]
+    fn multiturn_sequence_crosses_boundaries_and_restores_device_windows() {
+        for smooth in [false, true] {
+            let mut seq = sequence();
+            seq.multiturn = true;
+            seq.start[0].position_raw = 4111;
+            seq.start[1].position_raw = hold::wire_count(-6);
+            seq.waypoints.truncate(1);
+            seq.waypoints[0].positions[0].position_raw = 4088;
+            seq.waypoints[0].positions[1].position_raw = 6;
+            seq.waypoints[0].duration_ms = 500;
+            seq.hold_ms = 1000;
+            assert!(seq.plans().is_err());
+            assert!(
+                seq.plans_with_profile(SequenceProfile::SupportedPosePair)
+                    .is_ok()
+            );
+            let mut bus = Mock::new();
+            for point in &seq.start {
+                let r = bus.regs.get_mut(&point.id).unwrap();
+                r[0x37] = 1;
+                r[0x38..0x3a].copy_from_slice(&point.position_raw.to_le_bytes());
+            }
+            let mut timestamp = 0;
+            run_profiled_sequence_with_motion(
+                &mut bus,
+                &seq,
+                SequenceProfile::SupportedPosePair,
+                16.0,
+                smooth,
+                false,
+                || {
+                    timestamp += 1;
+                    Ok(sample(timestamp))
+                },
+                || false,
+                |event| {
+                    if event["event"] == "cycle_sample" {
+                        assert_eq!(event["max_error_counts"], 0);
+                        for v in event["servos"].as_array().unwrap() {
+                            assert_eq!(v["error_counts"], 0);
+                        }
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            for point in &seq.start {
+                let r = bus.regs[&point.id];
+                assert_eq!(r[9..13], [0, 0, 255, 15]);
+                assert_eq!(r[0x37], 1);
+                assert_eq!(r[0x28], 0);
+                assert_eq!(u16::from_le_bytes([r[56], r[57]]), point.position_raw);
+                let goals: Vec<_> = bus
+                    .writes
+                    .iter()
+                    .filter(|(id, reg, _)| *id == point.id && *reg == reg::GOAL_POSITION)
+                    .map(|(_, _, v)| hold::count(u16::from_le_bytes([v[0], v[1]])))
+                    .collect();
+                assert!(goals.windows(2).all(|v| v[0].abs_diff(v[1]) <= 10));
+            }
+            assert!(
+                bus.writes
+                    .iter()
+                    .all(|(_, address, _)| *address != reg::EEPROM_LOCK)
+            );
+        }
+    }
+
+    #[test]
+    fn multiturn_limits_restore_after_setup_and_preload_failures() {
+        for setup_failure in [false, true] {
+            let mut seq = sequence();
+            seq.multiturn = true;
+            let mut bus = Mock::new();
+            for r in bus.regs.values_mut() {
+                r[0x37] = 1;
+            }
+            if setup_failure {
+                bus.regs.get_mut(&20).unwrap()[0x37] = 0;
+            } else {
+                bus.lose_preload_ack = true;
+                bus.auto_enable_on_target = true;
+            }
+            let mut timestamp = 0;
+            assert!(
+                run_profiled_sequence_with_motion(
+                    &mut bus,
+                    &seq,
+                    SequenceProfile::SupportedPosePair,
+                    16.0,
+                    true,
+                    false,
+                    || {
+                        timestamp += 1;
+                        Ok(sample(timestamp))
+                    },
+                    || false,
+                    |_| Ok(())
+                )
+                .is_err()
+            );
+            for r in bus.regs.values() {
+                assert_eq!(r[9..13], [0, 0, 255, 15]);
+                assert_eq!(r[0x28], 0);
+            }
+            if setup_failure {
+                assert!(
+                    bus.writes
+                        .iter()
+                        .all(|(_, address, _)| *address != reg::GOAL_POSITION
+                            && *address != reg::TORQUE_ENABLE)
+                );
+            }
+        }
+    }
     #[test]
     fn smooth_profile_rejects_invalid_modes_before_io() {
         for (profile, speed, smooth) in [
@@ -1805,6 +2006,8 @@ mod tests {
         last[0].position_raw += 1;
         last[1].position_raw -= 1;
         Sequence {
+            settled_error_counts: BTreeMap::new(),
+            multiturn: false,
             return_path: None,
             version: 1,
             source: "two-segment fixture".into(),
@@ -2668,7 +2871,9 @@ mod tests {
                 (20, false),
             ] {
                 assert_eq!(
-                    readings_settled(&[json!({"id":id,"error_counts":error})]),
+                    readings_settled(&[
+                        json!({"id":id,"error_counts":error,"settled_limit_counts":SETTLED_LIMIT})
+                    ]),
                     accepted
                 );
             }
@@ -2677,6 +2882,182 @@ mod tests {
         assert!(!readings_settled(&[json!({"id":23})]));
         assert_eq!(TRACKING_LIMIT, 32);
     }
+    #[test]
+    fn configurable_settling_validates_before_io_and_preserves_legacy_default() {
+        let mut value = serde_json::to_value(sequence()).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("settled_error_counts");
+        let legacy: Sequence = serde_json::from_value(value).unwrap();
+        assert!(legacy.settled_error_counts.is_empty());
+        for limit in [0, 33, u16::MAX] {
+            let mut seq = sequence();
+            seq.settled_error_counts = BTreeMap::from([(10, 32), (20, limit)]);
+            let mut bus = Mock::new();
+            assert!(
+                run_profiled_sequence_with_motion(
+                    &mut bus,
+                    &seq,
+                    SequenceProfile::SupportedPosePair,
+                    16.0,
+                    true,
+                    false,
+                    || Ok(sample(1)),
+                    || false,
+                    |_| Ok(())
+                )
+                .is_err()
+            );
+            assert!(bus.writes.is_empty());
+        }
+        let mut seq = sequence();
+        seq.settled_error_counts = BTreeMap::from([(10, 32), (20, 24)]);
+        assert!(seq.plans().is_err());
+        assert!(
+            seq.plans_with_profile(SequenceProfile::SupportedPosePair)
+                .is_ok()
+        );
+        for id in [10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 30, 31, 32, 33] {
+            for (error, accepted) in [(-25, false), (-24, true), (24, true), (25, false)] {
+                assert_eq!(
+                    readings_settled(&[
+                        json!({"id":id,"error_counts":error,"settled_limit_counts":24})
+                    ]),
+                    accepted
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn configured_limits_require_exact_ids_and_accept_thirty_two() {
+        for limits in [
+            BTreeMap::from([(10, 32)]),
+            BTreeMap::from([(10, 32), (22, 32)]),
+            BTreeMap::from([(10, 32), (20, 32), (22, 32)]),
+        ] {
+            let mut seq = sequence();
+            seq.settled_error_counts = limits;
+            assert!(
+                seq.plans_with_profile(SequenceProfile::SupportedPosePair)
+                    .is_err()
+            );
+        }
+        for residual in [32, 33] {
+            let mut seq = sequence();
+            seq.settled_error_counts = BTreeMap::from([(10, 32), (20, 32)]);
+            seq.waypoints.truncate(1);
+            seq.waypoints[0].positions[0].position_raw = 1040;
+            seq.waypoints[0].positions[1].position_raw = 1960;
+            seq.waypoints[0].duration_ms = 1000;
+            let mut bus = Mock::new();
+            bus.deadband = residual;
+            let mut timestamp = 0;
+            let mut events = Vec::new();
+            let result = run_profiled_sequence_with_motion(
+                &mut bus,
+                &seq,
+                SequenceProfile::SupportedPosePair,
+                16.0,
+                true,
+                false,
+                || {
+                    timestamp += 1;
+                    Ok(sample(timestamp))
+                },
+                || false,
+                |e| {
+                    events.push(e);
+                    Ok(())
+                },
+            );
+            assert_eq!(result.is_ok(), residual == 32, "{result:?}");
+            assert_eq!(events.last().unwrap()["torque_off_confirmed"], true);
+            assert!(bus.regs.values().all(|r| r[0x28] == 0));
+            if residual == 32 {
+                assert!(events.iter().any(|e| e["event"] == "cycle_complete"));
+            }
+        }
+    }
+
+    #[test]
+    fn configured_settling_is_used_for_motion_return_and_release() {
+        for smooth in [false, true] {
+            for residual in [24, 25] {
+                let mut seq = sequence();
+                seq.settled_error_counts = BTreeMap::from([(10, 32), (20, 24)]);
+                seq.waypoints.truncate(1);
+                seq.waypoints[0].positions[0].position_raw = 1040;
+                seq.waypoints[0].positions[1].position_raw = 1960;
+                seq.waypoints[0].duration_ms = 1000;
+                let mut bus = Mock::new();
+                bus.deadband = residual;
+                let mut timestamp = 0;
+                let mut events = Vec::new();
+                let result = run_profiled_sequence_with_motion(
+                    &mut bus,
+                    &seq,
+                    SequenceProfile::SupportedPosePair,
+                    16.0,
+                    smooth,
+                    false,
+                    || {
+                        timestamp += 1;
+                        Ok(sample(timestamp))
+                    },
+                    || false,
+                    |event| {
+                        events.push(event);
+                        Ok(())
+                    },
+                );
+                assert_eq!(result.is_ok(), residual == 24, "{result:?}");
+                let captured = events
+                    .iter()
+                    .find(|e| e["event"] == "cycle_captured")
+                    .unwrap();
+                assert_eq!(captured["plan"]["profile"]["settled_limit_counts"], 32);
+                assert_eq!(captured["plan"]["profile"]["hard_limit_counts"], 32);
+                for event in events.iter().filter(|e| e["event"] == "cycle_sample") {
+                    assert!(
+                        event["servos"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .all(|j| j["settled_limit_counts"]
+                                == if j["id"] == 10 { 32 } else { 24 })
+                    );
+                }
+                if residual == 24 {
+                    let complete = events
+                        .iter()
+                        .find(|e| e["event"] == "cycle_complete")
+                        .unwrap();
+                    assert_eq!(complete["settled_error_counts"]["20"], 24);
+                    for point in &seq.start {
+                        let r = bus.regs[&point.id];
+                        assert_eq!(u16::from_le_bytes([r[0x2a], r[0x2b]]), point.position_raw);
+                        assert!(
+                            u16::from_le_bytes([r[0x38], r[0x39]]).abs_diff(point.position_raw)
+                                <= 24
+                        );
+                    }
+                } else {
+                    let failure = events
+                        .iter()
+                        .find(|e| e["event"] == "tracking_failure")
+                        .unwrap();
+                    assert_eq!(failure["joints"][0]["settled_limit_counts"], 24);
+                    assert_eq!(failure["hard_limit_counts"], 32);
+                    assert!(failure["waited_ms"].as_u64().unwrap() >= 300);
+                }
+                assert_eq!(events.last().unwrap()["torque_off_confirmed"], true);
+                assert!(bus.regs.values().all(|r| r[0x28] == 0));
+            }
+        }
+    }
+
     #[test]
     fn both_knees_complete_at_sixteen_and_stop_at_seventeen() {
         for id in [13, 23] {
