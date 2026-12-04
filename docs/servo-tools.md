@@ -102,8 +102,8 @@ samples up to five intervals and accepts the latest stable pair. Read failures
 abort immediately. Feedback and goal register words use bit 15 for the sign.
 The path follows the signed counts captured in the same coordinate system.
 For example, −60 to 169 travels 229 counts. When a complete 14-axis scan
-confirms all final targets within 16 counts, calibration recall switches to
-fixed hold. It continues checking feedback with the existing 32-count tracking
+confirms all final targets within 32 counts, calibration recall switches to
+fixed hold. During calibration transit, a complete scan within 28 counts permits the next four-count step, leaving room inside the 32-count tracking tolerance. This admits the observed 17-count loaded servo residual. It continues checking feedback with the existing 32-count tracking
 guard. The three-second progress timeout applies while returning to the pose. On exit the probe restores and
 checks each changed window after verifying torque off. A servo power cycle
 loses its turn count. Recapture poses after a power cycle before recalling them.
@@ -149,6 +149,3 @@ capture waits for fresh stable feedback. A saved-pose transition uses the
 finite-cycle review until the target pose settles.
 No reset, calibration or fault-clearing write is substituted for valid feedback.
 The source of this policy is `encoder_review.rs`; its tests remain in the crate.
-
-Runtime logs are observations of a particular run. Historical diagnostic logs
-and rebase records were archived outside the repositories during consolidation.

@@ -2,7 +2,7 @@
 import importlib.util
 from pathlib import Path
 import unittest
-ROOT=Path(__file__).resolve().parents[2]
+ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('audit',ROOT/'scripts/servo-status-audit.py')
 audit=importlib.util.module_from_spec(spec);spec.loader.exec_module(audit)
 class StatusAuditTests(unittest.TestCase):

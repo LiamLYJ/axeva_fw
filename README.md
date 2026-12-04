@@ -13,7 +13,8 @@ contract with the sibling `../axeva` simulation repository.
 | [`drivers/ax650n/`](drivers/ax650n/) | Linux USB driver sources, pinned source manifests, and device rules, maintained separately from the Cargo build |
 | [`boards/ax650n/`](boards/ax650n/) | Board-specific device tree fragments, including UART1 enablement |
 | [`scripts/`](scripts/) | Mac setup, build and deployment, model checks, on-board diagnostics and bench tests, and pose commands |
-| [`config/`](config/) | Global and per-joint `robotd` settings, plus the Axeva model contract |
+| [`tests/`](tests/) | Offline Python regression tests for scripts, run locally and in CI |
+| [`config/`](config/) | `robotd` settings, init/stand replay tolerance, and the Axeva model contract |
 | [`calibration/`](calibration/) | Hardware calibration and taught poses |
 | [`docs/`](docs/) | Wiring, installation, protocol, and operation guides |
 
@@ -34,7 +35,7 @@ The first build downloads dependencies. Use `--offline` once they are cached.
 scripts/setup-mac.sh
 scripts/build-ax.sh
 # Rebuild offline once the dependencies are cached: scripts/build-ax.sh --offline
-python3 -m unittest discover -s scripts/tests
+python3 -m unittest discover -s tests
 cargo test --workspace --locked --offline
 cargo fmt --all --check
 python3 scripts/check-model.py
@@ -63,7 +64,7 @@ separate operations.
 `/root/axeva_fw/tmp/deploy-probes.*` on the board, verifies their hashes, and
 prints the staging directory. Installation into `bin/` is a separate step.
 The pose commands expect two probes in `/root/axeva_fw/bin/`, matching scripts,
-and both calibration JSON files. See the [deployment guide](docs/bringup.md#probe-deployment)
+both calibration JSON files, and `config/robotd.json`. See the [deployment guide](docs/bringup.md#probe-deployment)
 for the copy steps. `scripts/deploy-ax.sh` installs the separate FakeIo systemd service.
 
 Run the preflight on AX to check the pose without writing servo targets or torque.
@@ -80,10 +81,8 @@ Single-target commands hold the pose. A cycle releases torque after returning to
 `init`. A stop releases torque at the current pose. Taught-pose replay is
 open-loop with respect to balance and excludes mouth servo ID 34.
 
-In the supported retest on 2026-11-20, the full round trip passed at 16× speed.
-At 32×, the IMU orientation guard stopped the motion. See the
-[operating instructions and test results](docs/init-stand-switch.md) for the
-encoder-status review option and what the tests covered.
+See the [pose controller guide](docs/init-stand-switch.md) for the encoder-status
+review option and the checks performed during a cycle.
 [`servo-status-audit.py`](scripts/servo-status-audit.py) is a standalone read-only
 servo audit for AX. Release servo torque before running it. See the
 [diagnostic guide](docs/servo-tools.md#read-only-inspection).

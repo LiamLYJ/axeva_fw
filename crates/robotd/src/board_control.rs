@@ -4,7 +4,7 @@ use crate::{
     hold::{self, Bus, Target},
 };
 use axeva_core::{
-    hd1910::{feedback, position, reg, torque, verified},
+    hd1910::{self, feedback, position, reg, torque, verified},
     model::NUM_JOINTS,
 };
 use std::{
@@ -46,36 +46,47 @@ pub struct ServoRange {
 
 impl ServoRange {
     pub fn from_angles(zero: i32, sign: i8, measured: [f64; 2], model: [f64; 2]) -> Option<Self> {
-        if !measured.into_iter().chain(model).all(f64::is_finite) {
+        if !matches!(sign, -1 | 1) || !measured.into_iter().chain(model).all(f64::is_finite) {
             return None;
         }
         let goals = [measured[0].max(model[0]), measured[1].min(model[1])];
         if goals[0] >= goals[1] {
             return None;
         }
-        let turn = i32::from(position::COUNTS_PER_TURN);
-        let counts_per_rad = f64::from(sign) * f64::from(turn) / TAU;
+        let counts_per_rad = f64::from(sign) * f64::from(position::COUNTS_PER_TURN) / TAU;
         let encoder_bounds = |limits: [f64; 2]| {
             let mut counts = limits.map(|angle| f64::from(zero) + counts_per_rad * angle);
+            // A radian endpoint derived from an integer count may return a few ulps off.
+            for count in &mut counts {
+                if (*count - count.round()).abs()
+                    <= 8.0 * f64::EPSILON * f64::from(position::COUNTS_PER_TURN)
+                {
+                    *count = count.round();
+                }
+            }
             counts.sort_by(f64::total_cmp);
             [counts[0].ceil() as i32, counts[1].floor() as i32]
         };
         let [lo, hi] = encoder_bounds(measured);
         let [goal_lo, goal_hi] = encoder_bounds(goals);
-        let whole_turn = lo.div_euclid(turn);
-        // Position writes use a continuous, single-turn interval on the servo.
-        if lo >= hi || goal_lo >= goal_hi || hi.div_euclid(turn) != whole_turn {
+        // The measured A may be outside the commandable turn. Only goals and
+        // operating bounds must fit the actual position register without wrapping.
+        if lo < 0 || hi > i32::from(position::MAX) || lo >= hi || goal_lo >= goal_hi {
             return None;
         }
-        let shift = whole_turn * turn;
         Some(Self {
-            min: (lo - shift) as u16,
-            max: (hi - shift) as u16,
-            goal_min: (goal_lo - shift) as u16,
-            goal_max: (goal_hi - shift) as u16,
-            origin: zero - shift,
+            min: lo as u16,
+            max: hi as u16,
+            goal_min: goal_lo as u16,
+            goal_max: goal_hi as u16,
+            origin: zero,
             counts_per_rad,
         })
+    }
+
+    fn angle(self, raw: u16) -> f64 {
+        let count = hd1910::sign_magnitude(raw, position::SIGN_BIT);
+        f64::from(count - self.origin) / self.counts_per_rad
     }
 
     fn goal(self, angle: f64, previous: u16, max_step: u16, margin_counts: u16) -> u16 {
@@ -124,11 +135,11 @@ impl BoardControl {
                     format!("ID {id}: missing servo_control.joint_tuning entry"),
                 )
             })?;
-            if joint.settled_error_counts >= settings.hard_tracking_error_counts.get() {
+            if joint.settled_error_counts > settings.hard_tracking_error_counts.get() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!(
-                        "ID {id}: settled_error_counts must be less than {}",
+                        "ID {id}: settled_error_counts must not exceed {}",
                         settings.hard_tracking_error_counts
                     ),
                 ));
@@ -146,6 +157,10 @@ impl BoardControl {
             goals: None,
             unsettled: [None; NUM_JOINTS],
         })
+    }
+
+    pub fn feedback_angle(&self, index: usize, raw: u16) -> f64 {
+        self.ranges[index].angle(raw)
     }
 
     pub fn armed(&self) -> bool {
@@ -449,6 +464,13 @@ mod tests {
     fn allows_policy_backoff_but_preserves_the_settle_timeout() {
         let mut bus = TestBus::new();
         let mut control = control();
+        control.tuning[0].settled_error_counts = 16;
+        control
+            .settings
+            .joint_tuning
+            .get_mut(&IDS[0])
+            .unwrap()
+            .settled_error_counts = 16;
         control.arm(&mut bus).unwrap();
         let goal = position::CENTER;
         let tuning = control.settings.joint_tuning[&IDS[0]];
@@ -537,6 +559,9 @@ mod tests {
 
         tuning.settled_error_counts = settings.hard_tracking_error_counts.get();
         settings.joint_tuning.insert(IDS[0], tuning);
+        assert!(BoardControl::new(IDS, ranges(), settings.clone()).is_ok());
+        tuning.settled_error_counts += 1;
+        settings.joint_tuning.insert(IDS[0], tuning);
         assert!(BoardControl::new(IDS, ranges(), settings.clone()).is_err());
 
         settings.joint_tuning.remove(&IDS[0]);
@@ -574,11 +599,99 @@ mod tests {
     }
 
     #[test]
+    fn shipped_board_ranges_apply_operator_limits_in_model_coordinates() {
+        #[derive(serde::Deserialize)]
+        struct Endpoints {
+            a_count: u16,
+            b_count: i32,
+            c_count: i32,
+            sign: i8,
+        }
+        #[derive(serde::Deserialize)]
+        struct Joint {
+            id: u8,
+            zero_count: i32,
+            sign: i8,
+            safe_range_rad: [f64; 2],
+            policy_goal_range_rad: Option<[f64; 2]>,
+            workbench: Endpoints,
+        }
+        #[derive(serde::Deserialize)]
+        struct Profile {
+            joints: [Joint; NUM_JOINTS],
+        }
+        let profile: Profile =
+            serde_json::from_str(include_str!("../../../calibration/robot-calibration.json"))
+                .unwrap();
+        #[derive(serde::Deserialize)]
+        struct Pose {
+            joints: Vec<Sample>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Sample {
+            id: u8,
+            position_raw: u16,
+        }
+        let poses: [Pose; 2] = [
+            include_str!("../../../calibration/init.json"),
+            include_str!("../../../calibration/stand.json"),
+        ]
+        .map(|json| serde_json::from_str(json).unwrap());
+
+        for (index, joint) in profile.joints.iter().enumerate() {
+            assert_eq!(joint.id, IDS[index]);
+            let range = ServoRange::from_angles(
+                joint.zero_count,
+                joint.sign,
+                joint.safe_range_rad,
+                joint
+                    .policy_goal_range_rad
+                    .unwrap_or(axeva_core::model::JOINT_LIMITS[index]),
+            )
+            .unwrap();
+            assert_eq!(range.angle(joint.workbench.a_count), 0.0);
+            for pose in &poses {
+                let sample = pose.joints.iter().find(|s| s.id == joint.id).unwrap();
+                let expected = f64::from(joint.workbench.sign)
+                    * (f64::from(sample.position_raw) - f64::from(joint.workbench.a_count))
+                    * TAU
+                    / 4096.0;
+                let angle = range.angle(sample.position_raw);
+                assert!((angle - expected).abs() < 1e-12, "ID {}", joint.id);
+                assert_eq!(
+                    range.goal(angle, sample.position_raw, u16::MAX, 0),
+                    sample.position_raw
+                );
+            }
+            if joint.id == 22 {
+                assert_eq!((range.goal_min, range.goal_max), (1324, 3400));
+            }
+            let mut counts = [joint.workbench.b_count, joint.workbench.c_count];
+            counts.sort();
+            // The probe records signed travel; the policy writer uses one encoder turn.
+            let mut lo = counts[0].max(0);
+            let mut hi = counts[1].min(i32::from(position::MAX));
+            match joint.id {
+                12 => lo = 1800,
+                13 => lo = 2000,
+                22 => hi = 3400,
+                23 => hi = 2500,
+                30 => lo = 1500,
+                _ => (),
+            }
+            assert_eq!(i32::from(range.min), lo, "ID {}", joint.id);
+            assert_eq!(i32::from(range.max), hi, "ID {}", joint.id);
+        }
+    }
+
+    #[test]
     fn keeps_one_encoder_turn_and_respects_inward_rounded_limits() {
         assert!(ServoRange::from_angles(0, 1, [-0.1, 0.1], [-0.1, 0.1]).is_none());
-        let range = ServoRange::from_angles(4090, 1, [0.1, 0.2], [0.1, 0.2]).unwrap();
+        assert!(ServoRange::from_angles(4090, 1, [0.1, 0.2], [0.1, 0.2]).is_none());
+        let range = ServoRange::from_angles(-6, 1, [0.1, 0.2], [0.1, 0.2]).unwrap();
         assert_eq!(range.min, 60);
         assert_eq!(range.max, 124);
+        assert!((range.angle(0x8006)).abs() < 1e-12);
         let settings = RuntimeConfig::test_config().servo_control;
         let step = settings.joint_tuning[&IDS[0]].max_goal_step_counts.get();
         let margin = settings.goal_margin_counts;
@@ -590,32 +703,30 @@ mod tests {
     fn accepts_a_measured_start_and_slews_toward_the_model_envelope() {
         let mut bus = TestBus::new();
         let mut control = control();
-        let index = IDS.iter().position(|&id| id == 21).unwrap();
-        let range =
-            ServoRange::from_angles(2152, -1, [-0.2976, 0.3942330624866098], [-0.38397, 0.38397])
-                .unwrap();
-        assert_eq!(range.min, 1895);
-        assert_eq!(range.goal_min, 1902);
+        let index = 0;
+        let range = ServoRange::from_angles(2048, -1, [-0.25, 0.25], [-0.125, 0.125]).unwrap();
+        assert_eq!(range.min, 1886);
+        assert_eq!(range.goal_min, 1967);
         control.ranges[index] = range;
         let position_offset = usize::from(reg::PRESENT_POSITION);
         bus.registers[index][position_offset..position_offset + 2]
-            .copy_from_slice(&1895_u16.to_le_bytes());
+            .copy_from_slice(&range.min.to_le_bytes());
         control.arm(&mut bus).unwrap();
         control
             .write_positions(&mut bus, &[1.0; NUM_JOINTS])
             .unwrap();
-        assert_eq!(control.goals.unwrap()[index], 1899);
+        assert_eq!(control.goals.unwrap()[index], 1890);
         let settings = control.settings;
         assert_eq!(
             range.goal(
                 1.0,
-                1907,
+                1972,
                 settings.joint_tuning[&IDS[index]]
                     .max_goal_step_counts
                     .get(),
                 settings.goal_margin_counts
             ),
-            1906
+            1971
         );
     }
 }

@@ -219,7 +219,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(control.write_us, None);
-        assert!((control.targets_rad[0] - 0.01).abs() < 1e-9);
+        assert!((control.targets_rad[0] - HOME_POSITION[0] - 0.01).abs() < 1e-9);
     }
 
     #[test]

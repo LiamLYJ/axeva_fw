@@ -3,7 +3,7 @@ use crate::{
     config::PolicyConfig,
     control::{Action, TRANSITION_OBS_LEN, VELOCITY_OBS_LEN},
 };
-use axeva_core::model::{JOINT_NAMES, NUM_JOINTS};
+use axeva_core::model::{HOME_POSITION, JOINT_NAMES, NUM_JOINTS};
 use ort::{
     session::Session,
     tensor::TensorElementType,
@@ -134,6 +134,21 @@ fn check_metadata(
                 .eq(expected.iter().copied())
         {
             return Err(format!("ONNX {key} does not match the Axeva policy contract").into());
+        }
+    }
+    if let Some(values) = declared_value("default_joint_pos") {
+        let home = values
+            .split(',')
+            .map(|v| v.trim().parse::<f64>())
+            .collect::<Result<Vec<_>, _>>()?;
+        // The mjlab exporter serializes angles to three decimal places.
+        if home.len() != NUM_JOINTS
+            || !home
+                .iter()
+                .zip(HOME_POSITION)
+                .all(|(value, expected)| (value - expected).abs() <= 0.000501)
+        {
+            return Err("ONNX default_joint_pos differs from the firmware HOME frame".into());
         }
     }
     if let Some(values) = declared_value("action_scale") {

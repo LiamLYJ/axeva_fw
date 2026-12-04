@@ -25,9 +25,13 @@ def run_bench(bench):
 
     calibration = json.loads(Path(settings["calibration"]).read_text())
     joints_by_id = {str(joint["id"]): joint for joint in calibration["joints"]}
-    for joint_id, upper_limit in bench["policy_goal_max_rad"].items():
-        joint = joints_by_id[joint_id]
-        joint["policy_goal_range_rad"] = [joint["safe_range_rad"][0], upper_limit]
+    # Intersect bench caps with the joint's existing command limits.
+    for key, end, restrict in (("policy_goal_min_rad", 0, max), ("policy_goal_max_rad", 1, min)):
+        for joint_id, limit in bench.get(key, {}).items():
+            joint = joints_by_id[joint_id]
+            bounds = list(joint.get("policy_goal_range_rad", joint["safe_range_rad"]))
+            bounds[end] = restrict(bounds[end], limit)
+            joint["policy_goal_range_rad"] = bounds
 
     with bench_calibration.open("x") as config:
         json.dump(calibration, config, indent=2)

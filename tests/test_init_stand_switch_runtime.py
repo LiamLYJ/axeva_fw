@@ -11,7 +11,7 @@ import signal
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('init_stand_switch', ROOT / 'scripts/init_stand_switch.py')
 stand = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(stand)
@@ -138,7 +138,7 @@ class SwitchRuntimeTests(unittest.TestCase):
 
     def test_multi_byte_status_checks_fault_byte_not_entire_block(self):
         r = {0: [3, 46, 0, 10, 31], 5: [10, 0, 253, 1], 9: [0, 0, 255, 15],
-             31: [0, 0], 33: [4], 40: [0], 65: [0, 0, 7, 4], 62: [85, 35]}
+             31: [0, 0], 33: [4], 40: [0], 55: [1], 65: [0, 0, 7, 4], 62: [85, 35]}
         def data():
             return {'position_raw': 1000, 'inspect': [{'address': hex(a), 'bytes': b} for a, b in r.items()]}
         self.assertEqual(stand.checked_servo(data(), 10, {})['fault'], 0)
@@ -150,7 +150,7 @@ class SwitchRuntimeTests(unittest.TestCase):
 
     def test_preflight_distinguishes_residual_torque_fault_and_mode(self):
         regs = {0: [3,46,0,10,31], 5: [32,0,253,1], 9: [0,0,255,15],
-                31: [0,0], 33: [4], 40: [0], 65: [0,0,0,0], 62: [84,30]}
+                31: [0,0], 33: [4], 40: [0], 55: [1], 65: [0,0,0,0], 62: [84,30]}
         for reg, value, expected in ((40, [1], 'torque is still enabled'),
                                       (65, [2,0,0,0], 'fault register=0x02'),
                                       (33, [3], 'mode register=')):
@@ -195,13 +195,19 @@ class SwitchRuntimeTests(unittest.TestCase):
             self.assertEqual(stand.Session().hold([sys.executable, '-c', fixture], run), 1)
             self.assertEqual(json.loads((run / 'result.json').read_text())['controller_error'], 'tracking stopped')
 
-    def test_coordinate_error_distinguishes_signed_feedback_from_mechanical_limit(self):
-        regs = {0: [3,46,0,10,31], 5: [30,0,253,1], 9: [0,0,255,15],
-                31: [0,0], 33: [4], 40: [0], 65: [0,0,0,0], 62: [84,30]}
-        for raw, signed in ((32782, -14), (4562, 4562)):
-            data = {'position_raw': raw, 'inspect': [{'address': hex(a), 'bytes': b} for a,b in regs.items()]}
-            with self.assertRaisesRegex(RuntimeError, f'encoder coordinate {signed} .*not a measured mechanical joint limit'):
-                stand.checked_servo(data, 30, {})
+    def test_capture_uses_signed_feedback_and_checks_volatile_mode_prerequisites(self):
+        regs = {0: [3,46,0,10,31], 5: [12,0,253,1], 9: [0,0,255,15],
+                31: [152,7], 33: [4], 40: [0], 55: [1], 65: [0,0,0,0], 62: [82,41]}
+        offsets = {12: [152,7]}
+        for window in ([0,0,255,15], [0,0,0,0]):
+            regs[9] = window
+            for raw, signed in ((32782, -14), (4111, 4111), (65535, -32767), (32767, 32767)):
+                data = {'position_raw': raw, 'inspect': [{'address': hex(a), 'bytes': b} for a,b in regs.items()]}
+                row = stand.checked_servo(data, 12, offsets)
+                self.assertEqual(stand.encoder_count(row['position_raw']), signed)
+        regs[55] = [0]
+        with self.assertRaisesRegex(RuntimeError, 'EEPROM must be locked'):
+            stand.checked_servo({'position_raw':4111, 'inspect':[{'address':hex(a),'bytes':b} for a,b in regs.items()]},12,offsets)
 
     def test_rotated_logs_are_bounded(self):
         with tempfile.TemporaryDirectory(dir=ROOT / 'tmp') as folder:
